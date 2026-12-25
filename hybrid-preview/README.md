@@ -1,6 +1,6 @@
 # SkyAlarm hybrid preview
 
-[Deutsch](README.de.md) · [Open the GPS alarm preview](https://6b2dd74ea22d9a5b007dd1c7--skyalarm.netlify.app/)
+[Deutsch](README.de.md) · [Open the GPS alarm preview](https://6b2dda50cd8e93e31ed139b6--skyalarm.netlify.app/)
 
 This directory reproduces the mobile preview separately from the main SkyAlarm app. It combines live ADS-B traffic with two simulated Remote ID drones. **Only simulated drone 1 triggers alerts.** The preview does not receive radio signals and is unsuitable for flight safety decisions.
 
@@ -8,7 +8,9 @@ This directory reproduces the mobile preview separately from the main SkyAlarm a
 
 Tap **GPS** and grant location access to start the approach at your position. Alternatively, tap **Start test** at a preset location. Keep the tab visible. Use **Stop test** to cancel. Audio and vibration depend on browser and device settings.
 
-Drone 1 approaches from 700 m, triggers a warning at 500 m, turns at about 160 m and clears the alert beyond 550 m. The cycle repeats every minute. With GPS enabled, drone 2 circles at 1.5 km. The map uses the device location. ADS-B requests use coordinates rounded to two decimal places. Live map tiles are loaded from the selected provider.
+Choose **Drones** (200–600 m in 50 m steps, default 500 m) and **Aircraft** (2, 4 or 6 km) separately. The browser remembers each selection. The solid amber circle shows the drone threshold and turns red during an alert. The dashed red circle shows the aircraft radius. Live aircraft do not trigger test alerts.
+
+Drone 1 approaches from 700 m and turns at about 160 m. The inbound alert starts at the selected drone radius and clears once the drone moves 50 m beyond it. The cycle repeats every minute. With GPS enabled, drone 2 circles at 1.5 km. The map uses the device location. ADS-B requests use coordinates rounded to two decimal places. Live map tiles are loaded from the selected provider.
 
 ## Run locally
 

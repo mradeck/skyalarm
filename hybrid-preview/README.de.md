@@ -1,6 +1,6 @@
 # SkyAlarm Hybrid-Preview
 
-[English](README.md) · [GPS-Preview mit Alarmtest öffnen](https://6b2dd74ea22d9a5b007dd1c7--skyalarm.netlify.app/)
+[English](README.md) · [GPS-Preview mit Alarmtest öffnen](https://6b2dda50cd8e93e31ed139b6--skyalarm.netlify.app/)
 
 Dieser Ordner enthält die mobile Vorschau getrennt von der regulären SkyAlarm-App. Die Karte kombiniert echte ADS-B-Daten mit zwei simulierten Remote-ID-Drohnen. **Nur Testdrohne 1 löst Warnungen aus.** Die Vorschau empfängt selbst keine Funksignale und eignet sich nicht für Entscheidungen zur Flugsicherheit.
 
@@ -8,7 +8,9 @@ Dieser Ordner enthält die mobile Vorschau getrennt von der regulären SkyAlarm-
 
 Tippe auf **GPS** und erlaube den Standortzugriff. Der Anflug startet an deinem Standort. Alternativ kannst du an einem voreingestellten Ort **Test starten** wählen. Lass den Tab im Vordergrund. **Test stoppen** beendet den Anflug. Ton und Vibration hängen von Browser und Gerät ab.
 
-Drohne 1 startet in 700 m Entfernung. Bei 500 m beginnt die Warnung. Die Drohne dreht bei rund 160 m ab, ab 550 m erscheint die Entwarnung. Der Ablauf wiederholt sich jede Minute. Im GPS-Modus kreist Drohne 2 in 1,5 km Entfernung. Die Karte verwendet den Gerätestandort. Für ADS-B rundet die App die Koordinaten auf zwei Nachkommastellen. Kartenkacheln lädt sie beim ausgewählten Anbieter.
+Wähle die Radien für **Drohnen** (200 bis 600 m in 50-m-Schritten, voreingestellt sind 500 m) und **Flugzeuge** (2, 4 oder 6 km) getrennt aus. Der Browser merkt sich beide Werte. Der durchgezogene gelbe Drohnenkreis wird bei Alarm rot. Der gestrichelte rote Kreis zeigt den Flugzeugradius. Echte Flugzeuge lösen in der Vorschau keinen Testalarm aus.
+
+Drohne 1 startet in 700 m Entfernung und dreht bei rund 160 m ab. Die Warnung beginnt beim Einflug in den gewählten Drohnenradius. Die Entwarnung folgt, sobald die Drohne den Radius wieder um 50 m überschritten hat. Der Ablauf wiederholt sich jede Minute. Im GPS-Modus kreist Drohne 2 in 1,5 km Entfernung. Die Karte verwendet den Gerätestandort. Für ADS-B rundet die App die Koordinaten auf zwei Nachkommastellen. Kartenkacheln lädt sie beim ausgewählten Anbieter.
 
 ## Lokal starten
 

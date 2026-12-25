@@ -1156,11 +1156,11 @@
         ctrlZones: 'Geozonen ein/aus',
         ctrlRadar: 'Regenradar (DWD) ein/aus — nur Deutschland',
         ctrlLabels: 'Fluggerät-Infos dauerhaft einblenden',
-        ctrlRadius: 'Detektionsradius umschalten',
+        ctrlRadius: 'Flugzeugradius umschalten',
         ctrlStyle: 'Kartenstil wechseln',
         ctrlTheme: 'Hell/Dunkel umschalten',
         ctrlInfo: 'Über SkyAlarm',
-        riHdr: 'Detektionsradius',
+        riHdr: 'Flugzeugradius',
         riReact: 'Reaktionszeit',
         riAt: 'bei',
         radiusChange: 'ändern',
@@ -1247,11 +1247,11 @@
         ctrlZones: 'Toggle airspace zones',
         ctrlRadar: 'Toggle rain radar (DWD) — Germany only',
         ctrlLabels: 'Show aircraft labels permanently',
-        ctrlRadius: 'Cycle detection radius',
+        ctrlRadius: 'Cycle aircraft radius',
         ctrlStyle: 'Cycle map style',
         ctrlTheme: 'Toggle light/dark',
         ctrlInfo: 'About SkyAlarm',
-        riHdr: 'Detection radius',
+        riHdr: 'Aircraft radius',
         riReact: 'Reaction time',
         riAt: 'at',
         radiusChange: 'change',
@@ -2623,7 +2623,7 @@
     }
 
     /* [J-RADIUS] Detektionsradius umschalten und Reaktionszeit-Overlay einblenden */
-    function setDetectionRadius(idx) {
+    function setDetectionRadius(idx, showInfo = true) {
       const opts = AV.RADIUS_OPTS;
       AV.radiusIdx = ((idx % opts.length) + opts.length) % opts.length;
       AV.RADIUS_KM = opts[AV.radiusIdx];
@@ -2631,7 +2631,8 @@
         AV.radiusCirc.setRadius(AV.RADIUS_KM * 1000);
         fitDetectionRadius();
       }
-      showRadiusInfo();
+      AV.aircraftRadiusChanged?.();
+      if (showInfo) showRadiusInfo();
       // Proximity-Logik sofort mit neuem Radius nachziehen — aus dem Cache re-rendern,
       // damit der In-Flight-Guard die sofortige Aktualisierung nicht verschluckt.
       if (AV.lastPlanes) { avUpdateMarkers(AV.lastPlanes); avCheckProx(AV.lastPlanes); }

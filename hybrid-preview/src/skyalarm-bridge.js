@@ -5,9 +5,29 @@
   AV.radiusIntroShown=true;
   AV.zonesOn=false;
   $("av-zones").classList.remove("on");
-  AV.RADIUS_KM=6;
-  AV.radiusIdx=2;
-  $("av-radius").classList.add("on");
+  // The fixed 160–700 m approach must enter and leave every selectable radius.
+  const droneOptions = [200, 250, 300, 350, 400, 450, 500, 550, 600];
+  const clearanceM = 50;
+  function preference(key, options, fallback) {
+    try {
+      const value = Number(localStorage.getItem(key));
+      if (options.includes(value)) return value;
+    } catch { /* Storage may be disabled. */ }
+    return fallback;
+  }
+  function remember(key, value) {
+    try { localStorage.setItem(key, String(value)); } catch {}
+  }
+  const droneKey = "skyalarm-preview-drone-m";
+  const aircraftKey = "skyalarm-preview-aircraft-km";
+  let droneRadiusM = preference(droneKey, droneOptions, 500);
+  let aircraftPreference = preference(aircraftKey, AV.RADIUS_OPTS, null);
+  function setAircraftDefault(fallback) {
+    AV.RADIUS_KM = aircraftPreference ?? fallback;
+    AV.radiusIdx = AV.RADIUS_OPTS.indexOf(AV.RADIUS_KM);
+    $("av-radius").classList.toggle("on", AV.radiusIdx !== 0);
+  }
+  setAircraftDefault(6);
   const chooser=document.createElement("select");
   chooser.id="site";
   chooser.setAttribute("aria-label","Teststandort / Location");
@@ -23,7 +43,7 @@
   let show=true, surface=false, overview=false, groundCount=0, remote=[], received=[], updated=0, stop, center="";
   const position=()=>[AV.lat,AV.lon].join(",");
   const valid=()=>AV.feedOK && Date.now()-updated<=12000 && center===position();
-  function paint() {
+  function paint(radiusChanged = false) {
     if (!AV.map) return;
     const now=Date.now();
     const local=show ? received.filter(t=>t.rid&&t.test&&!t.stale&&now-t.observedAtMs<5000) : [];
@@ -33,7 +53,7 @@
     AV.lastPlanes=SkyReceiver.merge(visible,local,now,avDist);
     const keys=new Set(AV.lastPlanes.map(a=>a.hex));
     for(const key of Object.keys(AV.trails)) if(!keys.has(key)) delete AV.trails[key];
-    updateTest(local);
+    updateTest(local, radiusChanged);
     avUpdateMarkers(AV.lastPlanes);
     AV.station.status();
   }
@@ -48,7 +68,6 @@
     if(overview) AV.map.fitBounds(AV.scanCirc.getBounds(),{padding:[24,24]});
     else fitDetectionRadius();
   };
-  $("av-radius").addEventListener("click",()=>{overview=false; $("feed").setAttribute("aria-pressed","false");});
   $("sims").onclick=()=>{
     show=!show;
     if(!show)stopTest();
@@ -68,7 +87,44 @@
   const controls=document.createElement("div");
   controls.id="test-controls";
   controls.innerHTML='<span id="approach"></span><button id="test-switch"></button>';
+  const radii = document.createElement("div");
+  radii.id = "radii";
+  radii.innerHTML = `
+    <label><span id="drone-caption"></span><select id="drone-radius"></select></label>
+    <label><span id="aircraft-caption"></span><select id="aircraft-radius"></select></label>`;
+  panel.insertBefore(radii, message);
   panel.insertBefore(controls,message);
+  const droneSelect = $("drone-radius"), aircraftSelect = $("aircraft-radius");
+  for (const m of droneOptions) droneSelect.add(new Option(m + " m", m));
+  for (const km of AV.RADIUS_OPTS) aircraftSelect.add(new Option(km + " km", km));
+  droneSelect.value = String(droneRadiusM);
+  function radiusLabels() {
+    $("drone-caption").textContent = tr("Drohnen", "Drones");
+    $("aircraft-caption").textContent = tr("Flugzeuge", "Aircraft");
+    if (Number(aircraftSelect.value) !== AV.RADIUS_KM) aircraftSelect.value = String(AV.RADIUS_KM);
+  }
+  radiusLabels();
+  droneSelect.onchange = () => {
+    const next = Number(droneSelect.value);
+    if (!droneOptions.includes(next)) return;
+    droneRadiusM = next;
+    remember(droneKey, next);
+    warningCircle?.setRadius(next);
+    // Apply the new boundary immediately without resetting the simulated flight.
+    paint(true);
+  };
+  aircraftSelect.onchange = () => {
+    const idx = AV.RADIUS_OPTS.indexOf(Number(aircraftSelect.value));
+    if (idx >= 0) setDetectionRadius(idx, false);
+  };
+  AV.aircraftRadiusChanged = () => {
+    aircraftPreference = AV.RADIUS_KM;
+    remember(aircraftKey, aircraftPreference);
+    $("av-radius").classList.toggle("on", AV.radiusIdx !== 0);
+    overview = false;
+    $("feed").setAttribute("aria-pressed", "false");
+    radiusLabels();
+  };
   const testButton=$("test-switch"), banner=$("av-banner");
   banner.setAttribute("role","status");
   const started=()=>testStart!==null;
@@ -91,7 +147,6 @@
     if(!started())return;
     testStart=null;
     endWarning();
-    warningCircle?.remove();warningCircle=null;
     cleared=false;
     delete AV.trails["rid:demo0001"];
   }
@@ -100,40 +155,47 @@
     show=true; $("sims").setAttribute("aria-pressed","true");
     delete AV.trails["rid:demo0001"];
     testStart=Date.now();
-    warningCircle=L.circle([AV.lat,AV.lon],{radius:500,weight:2,interactive:false,color:"#ffbe46",fillOpacity:0.1}).addTo(AV.map);
   }
   function signal(){
     avBeep();
     try{navigator.vibrate?.([200,100,200,100,400]);}catch{}
     lastSignal=Date.now();
   }
-  function updateTest(local){
+  function updateTest(local, radiusChanged){
+    if (!warningCircle) {
+      warningCircle = L.circle([AV.lat, AV.lon], {
+        radius: droneRadiusM, weight: 2, interactive: false, className: "drone-boundary",
+        color: "#ffbe46", fillOpacity: 0.1
+      }).addTo(AV.map);
+    }
+    warningCircle.setLatLng([AV.lat, AV.lon]);
     testButton.textContent=started()?tr("Test stoppen","Stop test"):tr("Test starten","Start test");
     testButton.setAttribute("aria-pressed",String(started()));
     const target=local.find(a=>a.key==="rid:demo0001"&&a.test&&a.rid&&!a.stale);
     const line=$("approach");
     if(!started()||!target||document.hidden){
       endWarning();
-      line.textContent=tr("Anflugtest · Alarm bei 500 m","Approach test · 500 m alert");
+      warningCircle.setStyle({color:"#ffbe46"});
+      line.textContent=tr("Anflugtest · Alarm bei ","Approach alert · ")+droneRadiusM+" m";
       return;
     }
     const distance=1000*avDist(AV.lat,AV.lon,target.lat,target.lon);
     const inbound=phase()<30000;
     const label=(inbound?tr("Anflug","Approaching"):tr("Abflug","Leaving"))+" · "+Math.round(distance)+" m";
     if(inbound)cleared=false;
-    if(!AV.alarmOn && inbound && distance<=500){
+    if(!AV.alarmOn && inbound && distance<=droneRadiusM){
       AV.alarmOn=true;AV.alarmCount=1;
       banner.classList.add("show");
       $("app-view").classList.add("av-alarming");
       signal();
-    }else if(AV.alarmOn && distance>550){
-      endWarning();cleared=true;
+    }else if(AV.alarmOn && distance > droneRadiusM + (radiusChanged ? 0 : clearanceM)){
+      endWarning();cleared=!inbound;
     }else if(AV.alarmOn && inbound && Date.now()-lastSignal>=6000)signal();
     if(AV.alarmOn){
       const text=inbound?tr("TESTALARM · Drohne 1 nähert sich","TEST ALERT · Drone 1 approaching"):tr("TESTALARM · Drohne 1 dreht ab","TEST ALERT · Drone 1 turning away");
       if(banner.textContent!==text)banner.textContent=text;
     }
-    warningCircle.setLatLng([AV.lat,AV.lon]).setStyle({color:AV.alarmOn?"#ff4747":"#ffbe46"});
+    warningCircle.setStyle({color:AV.alarmOn?"#ff4747":"#ffbe46"});
     line.textContent=(cleared?tr("Entwarnung","All clear"):tr("Test 1","Test 1"))+" · "+label;
   }
   testButton.onclick=()=>{
@@ -197,7 +259,7 @@
     fix=false; rings=false;
     message.textContent="";
     if(wasActive && restore){
-      AV.radiusIdx=before.idx; AV.RADIUS_KM=AV.RADIUS_OPTS[before.idx];
+      setAircraftDefault(AV.RADIUS_OPTS[before.idx]);
       setChoice(before.name);
       receiver.href=before.href;
       move(before.lat,before.lon,true);
@@ -237,7 +299,7 @@
         fix=true; rings=true; accuracy=Math.ceil(err);
         message.textContent="";
         if(first){
-          AV.radiusIdx=0;AV.RADIUS_KM=2;
+          setAircraftDefault(2);
           receiver.href="/receiver.html?site="+base;
           show=true; $("sims").setAttribute("aria-pressed","true");
         }
@@ -290,10 +352,11 @@
     hold(){return false;},
     status(){
       indicator();
+      radiusLabels();
       const good=valid();
       const status=$("av-stat");
       status.className="av-stat "+(AV.alarmOn?"alarm":"watch");
-      status.textContent=AV.alarmOn?tr("TESTALARM","TEST ALERT"):started()?tr("TEST · 500 m","TEST · 500 m"):tr("HYBRID · Test aus","HYBRID · Test off");
+      status.textContent=AV.alarmOn?tr("TESTALARM","TEST ALERT"):started()?"TEST · "+droneRadiusM+" m":tr("HYBRID · Test aus","HYBRID · Test off");
       const targets=(AV.lastPlanes||[]).filter(a=>!a.test);
       const air=targets.filter(t=>Number.isFinite(t.alt_baro)||t.alt_baro!=="ground"&&Number.isFinite(t.alt_geom)).length;
       const ground=groundCount;
@@ -309,7 +372,10 @@
       receiver.textContent=tr("Empfänger →","Receiver →");
       avLayoutBars();
       const zoom=document.querySelector("#alarm-map .leaflet-top.leaflet-left");
-      if(zoom) zoom.style.top=($("av-topbar").offsetHeight+$("av-bars").offsetHeight)+"px";
+      if (zoom) {
+        const panelBottom = $("av-topbar").offsetHeight + $("av-bars").offsetHeight;
+        zoom.style.top = Math.max(0, panelBottom - $("alarm-map").offsetTop) + "px";
+      }
     },
     popup(a,km){
       const label = a.test ? [tr("Testdrohne ","Test drone ")+a.key.slice(-1),a.feeds,a.heightM+" m "+tr("über Start","above launch")] :

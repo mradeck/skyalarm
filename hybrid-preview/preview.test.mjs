@@ -71,6 +71,25 @@ test('GPS, hybrid traffic and the simulated approach alarm on mobile', async t =
       };
     });
   }
+  const drone = page.locator('#drone-radius');
+  const aircraft = page.locator('#aircraft-radius');
+  const circles = () => page.evaluate(() => {
+    let droneM;
+    AV.map.eachLayer(layer => {
+      if (layer.options?.className === 'drone-boundary') droneM = layer.getRadius();
+    });
+    return [droneM, AV.radiusCirc.getRadius()];
+  });
+  assert.deepEqual(await circles(), [500, 2000]);
+  await drone.selectOption('300');
+  const outside = await sample(16);
+  assert(!outside.alarm && outside.distance > 300 && outside.distance < 500);
+  await aircraft.selectOption('4');
+  assert.deepEqual(await circles(), [300, 4000]);
+  assert.equal(await page.evaluate(() => AV.alarmOn), false);
+  await drone.selectOption('500');
+  assert.equal(await page.evaluate(() => AV.alarmOn), true);
+  assert.deepEqual(await circles(), [500, 4000]);
   const near = await sample(16);
   assert(near.alarm && near.frame && near.distance < 500);
   assert.match(near.banner, /TESTALARM.*nähert/);
@@ -87,9 +106,29 @@ test('GPS, hybrid traffic and the simulated approach alarm on mobile', async t =
   assert(!(await sample(77)).alarm);
   await page.locator('#test-switch').tap();
   assert((await sample(93)).alarm);
+  // Shrinking a radius during an alert applies immediately. The route keeps its phase.
+  await drone.selectOption('200');
+  assert.equal(await page.evaluate(() => AV.alarmOn), false);
+  await page.locator('#av-radius').tap();
+  assert.equal(await aircraft.inputValue(), '6');
+  assert.deepEqual(await circles(), [200, 6000]);
+  assert((await sample(104)).alarm);
+  const leaving = await sample(112);
+  assert(leaving.distance > 200 && leaving.distance < 250 && leaving.alarm);
+  assert(!(await sample(116)).alarm);
+  await drone.selectOption('600');
+  assert((await sample(148)).alarm);
   await page.locator('#sims').tap();
-  assert(!(await sample(94)).alarm);
+  assert(!(await sample(149)).alarm);
   await page.locator('#av-gps').tap();
   assert.equal(await page.evaluate(() => AV.lat), 48.3538);
+  assert.deepEqual(await circles(), [600, 6000]);
+  await page.reload();
+  await page.waitForSelector('.demo-drone');
+  assert.equal(await drone.inputValue(), '600');
+  assert.equal(await aircraft.inputValue(), '6');
+  await page.locator('#av-gps').tap();
+  await page.waitForFunction(() => AV.lat === 52.519312);
+  assert.deepEqual(await circles(), [600, 6000]);
   assert.deepEqual(errors, []);
 });
