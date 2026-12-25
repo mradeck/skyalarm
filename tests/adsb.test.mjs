@@ -193,10 +193,10 @@ test('Typ-Bereinigung der Felder', async () => {
 });
 
 // ── SkyAlarm-spezifisch ───────────────────────────────────────────────────────
-test('SkyAlarm-Felder (hex, flight, lat, lon, alt_baro, alt_geom, gs, track, category) bleiben vollständig erhalten; "source" des Upstreams entfällt', async () => {
+test('SkyAlarm-Felder (hex, flight, lat, lon, alt_baro, alt_geom, gs, track, category, seen_pos) bleiben vollständig erhalten; "source" des Upstreams entfällt', async () => {
   globalThis.fetch = json({ ac: [{ ...AC, source: 'mlat', seen: 1, seen_pos: 2, dst: 3, t: 'B738' }] });
   const r = await call({ lat: '50.03', lon: '8.56', dist: '10' });
-  assert.deepEqual(r.body.ac, [AC]);
+  assert.deepEqual(r.body.ac, [{ ...AC, seen_pos: 2 }]);
   assert.equal(r.body.ac[0].source, undefined);
 });
 
@@ -271,4 +271,10 @@ test('Origin/Referer wie ogn.js: eigene Hosts, Previews, localhost und fehlende 
     assert.equal(JSON.parse(r.body).error, 'forbidden_origin');
   }
   assert.equal(n, 0);
+});
+
+test('Nur endliche, nicht negative Positionsalter weitergeben', async () => {
+  globalThis.fetch = json({ ac: [-1, null, '1', 0, 0.1].map(seen_pos => ({ ...AC, seen_pos })) });
+  const result = await call({lat:'50', lon:'8'});
+  assert.deepEqual(result.body.ac.map(a=>a.seen_pos), [undefined, undefined, undefined, 0, 0.1]);
 });

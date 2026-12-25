@@ -8,7 +8,7 @@ const UA = 'SkyAlarm (+https://skyalarm.netlify.app)';
 const LIMITS = { primaryMs: 3000, totalMs: 6500, minFallbackMs: 300, downMs: 60000, now: () => Date.now() };
 exports.LIMITS = LIMITS;   // für Tests überschreibbar
 // Nur die Felder, die SkyAlarm tatsächlich liest (avUpdateMarkers, avCheckProx, altMslFt, _kindFromCat; "source" ergänzt der Client selbst).
-const FIELDS = ['hex', 'flight', 'lat', 'lon', 'alt_baro', 'alt_geom', 'gs', 'track', 'category'];
+const FIELDS = ['hex', 'flight', 'lat', 'lon', 'alt_baro', 'alt_geom', 'gs', 'track', 'category', 'seen_pos'];
 
 const SOURCES = [
   { source: 'adsb.lol', url: (lat, lon, d) => `https://api.adsb.lol/v2/point/${lat}/${lon}/${d}` },
@@ -62,6 +62,7 @@ function reduce(a) {
   if (typeof a.category === 'string' && a.category.length <= 4) o.category = a.category;
   if (fin(a.alt_baro) || a.alt_baro === 'ground') o.alt_baro = a.alt_baro;
   for (const k of ['alt_geom', 'gs', 'track']) if (fin(a[k])) o[k] = a[k];
+  if (fin(a.seen_pos) && a.seen_pos >= 0) o.seen_pos = a.seen_pos;
   return o;
 }
 

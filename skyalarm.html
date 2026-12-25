@@ -1702,6 +1702,7 @@
 
     let zoneAnalysisSequence = 0;
     async function updateZonesOverlay() {
+      if (AV.station?.localOnly) return;
       if (AV.lat == null) return;
       const seq = ++zoneAnalysisSequence;
       const lat = AV.lat, lon = AV.lon;
@@ -1769,6 +1770,7 @@
     }
 
     async function updateWeatherOverlay() {
+      if (AV.station?.localOnly) return;
       if (AV.lat == null) return;
       const w = await fetchWeather(AV.lat, AV.lon);
       // Bei einem einzelnen fehlgeschlagenen Abruf den letzten guten Datensatz behalten,
@@ -2158,6 +2160,7 @@
       return null;
     }
     function altAglFt(a) {
+      if (AV.station && (a.rid || a.conflict || a.stale || a.test || !Number.isFinite(AV.groundElevM))) return null;
       const msl = altMslFt(a);
       if (msl == null) return null;
       const groundFt = (AV.groundElevM != null) ? AV.groundElevM * 3.28084 : 0;
@@ -2179,8 +2182,8 @@
     function avInitMap() {
       const s0 = AV.STYLES[AV.styleIdx];
       AV.map = L.map('alarm-map', { center: [AV.lat, AV.lon], zoom: 13, zoomControl: true, doubleClickZoom: false });
-      AV.tileL = L.tileLayer(s0.u, { attribution: s0.a, subdomains: s0.s || 'abc', maxZoom: 19, className: s0.dark ? 'tiles-dark' : '' }).addTo(AV.map);
-      AV.dipulL = L.tileLayer.wms(DIPUL_WMS_URL, {
+      if (!AV.station?.localOnly) AV.tileL = L.tileLayer(s0.u, { attribution: s0.a, subdomains: s0.s || 'abc', maxZoom: 19, className: s0.dark ? 'tiles-dark' : '' }).addTo(AV.map);
+      if (!AV.station?.localOnly) AV.dipulL = L.tileLayer.wms(DIPUL_WMS_URL, {
         layers: getActiveDipulLayers(), format: 'image/png', transparent: true, opacity: 0.55, version: '1.3.0',
         attribution: DIPUL_ATTRIBUTION,
       }).addTo(AV.map);
@@ -2262,7 +2265,7 @@
 
     // Self-scheduling-Poll: nach jedem Lauf wird der nächste per setTimeout geplant.
     // Das erlaubt exponentielles Backoff bei Netzverlust (kein Dauerfeuer im Funkloch).
-    function avStartPoll() { avPoll(); }
+    function avStartPoll() { AV.station?.begin(); avPoll(); }
     /* Reine Zeitplanung. Erfolg: Takt relativ zum START des Polls (Dauer des Polls wird abgezogen,
        mindestens 500 ms Pause). Kein Erfolg: exponentielles Backoff (max 30 s). */
     function avPollDelay(anyOk, prevStreak, pollMs, elapsedMs) {
@@ -2341,6 +2344,7 @@
     /* Kopfzeilen-Chip und Warnleiste gemäß Quellenzustand. Ein aktiver Alarm behält den Chip
        (rot, blinkend) und das Alarm-Banner; die Warnleiste steht in jedem Fall UNTER dem Banner. */
     function avRenderStatus() {
+      if (AV.station) return AV.station.status();
       const mode = (AV.health && AV.health.mode) || 'connecting';
       const stat = $('av-stat'), warn = $('av-feedwarn');
       if (!stat || !warn) return;
@@ -2386,6 +2390,7 @@
     }
 
     async function avPoll() {
+      if (AV.station?.localOnly) return;
       // In-Flight-Guard: bei langsamem Feed dürfen sich Polls nicht überlappen, sonst
       // überschreiben verspätete (out-of-order) Antworten neuere Daten und Trails doppeln sich.
       if (AV._polling) return;
@@ -2404,7 +2409,7 @@
         // Als Ausfall zählen: Netzfehler/Timeout, Nicht-2xx und Antworten ohne ac-Liste.
         const adsbP = fetch(ADSB_URL + '?lat=' + lat0 + '&lon=' + lon0 + '&dist=10', { signal: ctrl.signal })
           .then(r => { if (!r.ok) throw new Error('http'); return r.json(); })
-          .then(d => { if (!d || !Array.isArray(d.ac)) throw new Error('shape'); adsbOk = true; return d.ac.map(a => ({ ...a, source: a.source || 'ads-b' })); })
+          .then(d => { if (!d || !Array.isArray(d.ac)) throw new Error('shape'); adsbOk = true; return d.ac.map(a => ({ ...a, source: a.source || 'ads-b', observedAtMs: Number.isFinite(a.seen_pos) && Number.isFinite(d.now) ? (d.now < 1e11 ? d.now * 1000 : d.now) - a.seen_pos * 1000 : null })); })
           .catch(() => []);
         const ognP = fetch(OGN_URL + '?lat=' + lat0 + '&lon=' + lon0 + '&km=' + km, { signal: ctrl.signal })
           .then(r => { if (!r.ok) throw new Error('http'); return r.json(); })
@@ -2413,12 +2418,12 @@
         const [adsb, ogn] = await Promise.all([adsbP, ognP]);
         if (AV.lat !== lat0 || AV.lon !== lon0) { AV._repoll = true; return; }   // Position gewechselt: Ergebnis veraltet
         AV.health = avNextHealth(AV.health, adsbOk, ognOk);
-        if (AV.health.mode === 'none') {      // keine Quelle erreichbar: Karte leeren, Alarm beenden
+        if (!AV.station && AV.health.mode === 'none') {      // keine Quelle erreichbar: Karte leeren, Alarm beenden
           avClearTraffic();
           avWarnSignal(AV.health.changedTo);
           return;
         }
-        avWarnSignal(AV.health.changedTo);   // leiser Hinweiston beim Übergang in "nur OGN"/"nur ADS-B"
+        if (!AV.station || AV.health.mode !== 'none') avWarnSignal(AV.health.changedTo);   // leiser Hinweiston beim Übergang in "nur OGN"/"nur ADS-B"
         // Deduplizierung über ICAO-Hex: ADS-B hat Vorrang, OGN ergänzt nur fehlende Targets
         const merged = new Map();
         adsb.forEach(a => { if (a.hex) merged.set(a.hex.toLowerCase(), a); });
@@ -2433,6 +2438,7 @@
           }
         });
         const planes = Array.from(merged.values());
+        if (AV.station) { AV.station.cloud(planes); return; }
         AV.lastPlanes = planes;
         try { avUpdateMarkers(planes); } catch (e) { console.error('avUpdateMarkers', e); }   // darf die Annäherungsprüfung nie überspringen
         avCheckProx(planes);
@@ -2459,7 +2465,7 @@
       const cutoff = now - AV.TRAIL_SEC * 1000;
       const seen = {};
       planes.forEach(a => {
-        if (!a.lat || !a.lon) return;
+        if (!Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return;
         const hex = a.hex || '';
         seen[hex] = true;
         const dist = avDist(AV.lat, AV.lon, a.lat, a.lon);
@@ -2469,7 +2475,7 @@
         // OGN-Targets erhalten einen gedeckten Cyan-Ton (#0891b2), um sie visuell
         // vom ADS-B-Verkehr abzugrenzen. Alarm-Rot bleibt quellunabhängig identisch.
         const isOgn = (a.source === 'ogn');
-        const clr = (isLow && dist < AV.RADIUS_KM) ? '#ff3838'
+        const clr = a.stale ? '#89949f' : a.rid ? '#13ceb6' : (isLow && dist < AV.RADIUS_KM) ? '#ff3838'
                   : isOgn                            ? '#0891b2'
                   : isLow                            ? '#ffb300'
                   : dist < 5                         ? '#22d3ee'
@@ -2495,7 +2501,7 @@
         const info = '<b>' + cs + '</b>' + (kindLbl ? ' · <span class="ac-kind">' + kindLbl + '</span>' : '')
                    + '<br>' + dist.toFixed(1) + ' km · ' + altShown + ' m AGL (' + baroShown + ' ft MSL) · ' + spdMs + ' m/s'
                    + srcTag;
-        m.bindPopup(info);
+        m.bindPopup(AV.station && a.feeds ? AV.station.popup(a, dist) : info);
         // Popup-Persistenz über Poll-Zyklen hinweg: bei jedem Poll werden Marker neu aufgebaut,
         // ohne diese Logik schließt sich das Popup nach POLL_MS (5 s). Hex merken und neu öffnen.
         // Während `AV._cleaningUp` (siehe oben) ignoriert popupclose das Reset, sonst würde der
@@ -2519,7 +2525,8 @@
             { permanent: true, direction: 'right', className: 'av-tt-norm', offset: [12, 0] });
         }
         if (!AV.trails[hex]) AV.trails[hex] = [];
-        AV.trails[hex].push({ lat: a.lat, lon: a.lon, ts: now });
+        if (!a.stale && (!a.observedAtMs || AV.trails[hex].at(-1)?.ts !== a.observedAtMs))
+          AV.trails[hex].push({ lat: a.lat, lon: a.lon, ts: a.observedAtMs || now });
         AV.trails[hex] = AV.trails[hex].filter(p => p.ts > cutoff);
         const pts = AV.trails[hex];
         if (pts.length >= 2) {
@@ -2545,12 +2552,14 @@
     }
 
     function avCheckProx(planes) {
+      if (AV.station) planes = AV.station.eligible(planes);
       // Tiefflieger = Höhe über Grund (AGL) unter Schwellwert; Bodenverkehr/unbekannte
       // Höhe (altAglFt === null) sind ausgeschlossen.
-      const low = planes.filter(a => { const g = altAglFt(a); return a.lat && a.lon && g != null && g < AV.ALT_LIMIT_FT; });
+      const low = planes.filter(a => { const g = altAglFt(a); return Number.isFinite(a.lat) && Number.isFinite(a.lon) && g != null && g < AV.ALT_LIMIT_FT; });
       avUpdateLowAlt(low);
       const near = low.filter(a => avDist(AV.lat, AV.lon, a.lat, a.lon) < AV.RADIUS_KM);
       if (near.length) {
+        if (AV.station) AV.station.lastNear = performance.now();
         AV.alarmMissCount = 0;                 // Hysterese-Zähler zurücksetzen
         // Für Banner/Beep das NÄCHSTGELEGENE Target wählen, nicht das erste im Array.
         let a = near[0], d = avDist(AV.lat, AV.lon, a.lat, a.lon);
@@ -2581,7 +2590,7 @@
         // Das überbrückt Feed-Lücken (kurze Upstream-Aussetzer)
         // und Grenzflattern an der Radius-/Höhengrenze, die sonst Beep-Ketten im Poll-Takt
         // erzeugen würden. Während des Haltens bleiben Banner/Beep/visueller Kanal aktiv.
-        if (AV.alarmOn && AV.alarmMissCount + 1 < AV.ALARM_HOLD) {
+        if (AV.alarmOn && (AV.station ? AV.station.hold() : AV.alarmMissCount + 1 < AV.ALARM_HOLD)) {
           AV.alarmMissCount++;
           return;
         }
