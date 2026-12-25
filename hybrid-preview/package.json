@@ -1,0 +1,15 @@
+{
+  "name": "skyalarm-hybrid-preview",
+  "private": true,
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "npm run build && node serve.mjs",
+    "test": "npm run build && node --test preview.test.mjs"
+  },
+  "dependencies": {
+    "leaflet": "1.9.4"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.1"
+  }
+}

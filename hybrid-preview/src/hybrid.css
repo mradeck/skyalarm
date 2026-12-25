@@ -1,0 +1,26 @@
+#av-autostart,#splash-gps,#av-loc,#av-info,.tl-stack {display:none!important}
+#site{flex:1;min-width:0;background:#16314a;color:white;border:1px solid #45617a;border-radius:7px;padding:7px 4px;font:600 13px system-ui}
+#av-stat.watch{background:#372d18;color:#ffdc8a;border-color:#967639;font-size:10px}
+#hybrid{background:#0b1c2bef;color:#e3edf6;padding:6px 12px 4px;font:12px system-ui}
+#hybrid>div{display:flex;align-items:center;justify-content:space-between;gap:6px;max-width:510px;margin:auto}
+#hybrid .ok{color:#8fd7ff}#hybrid .off{color:#ffc979}
+#hybrid a,#sims,#ground,#feed{color:#64f4d8;background:none;border:none;padding:9px 0 6px;font:600 13px system-ui;text-decoration:none;cursor:pointer}
+#feed{font-size:12px;padding:4px 0;color:#e3edf6}#sims[aria-pressed=false],#ground[aria-pressed=false]{color:#acbfd2}
+.leaflet-marker-icon svg{filter:drop-shadow(0 1px 2px #001c29)}
+.leaflet-tooltip.sim-label{background:#073d3a;color:#70ffe3;border:1px solid #6dfce2;border-radius:5px;padding:1px 4px;font:700 10px system-ui}
+.sim-label:before{display:none}
+@media(max-width:370px){#site,#hybrid{font-size:11px}.av-topbar{gap:4px;padding:5px}}
+#av-gps {width:auto;min-width:52px;padding:0 7px;border-radius:7px;background:#123d47;color:#74ffdf;border:1px solid #5cccb3;font:700 13px system-ui}
+#av-gps[aria-pressed=true] {background:#6cf6d2;color:#08322c}
+#gps-message:not(:empty){padding:6px 0;color:#ffdd94;line-height:1.45}
+#gps-receiver {position:fixed;inset:0;padding:0;margin:0;width:100%;height:100%;max-width:none;max-height:none;border:0}
+#gps-receiver iframe{width:100%;height:100%;display:block;border:0}
+@media(max-width:415px){.av-topbar{gap:4px;padding:5px}#site{padding:7px 0;font-size:12px}#av-stat.watch{font-size:9px;padding:4px}#btn-lang{padding:6px}}
+#test-controls{padding:5px 0 2px;border-top:1px solid #335268;font-size:12px}
+#test-switch{background:#75f2da;color:#0c2437;border:1px solid transparent;border-radius:7px;min-height:36px;font:700 12px system-ui;padding:4px 10px;cursor:pointer}
+#test-switch[aria-pressed=true]{color:#fff3dc;border-color:#ffc871;background:#422f1e}
+#approach{font-weight:600}
+#av-banner.show{font-size:14px;line-height:1.4;background:#bd252b}
+#av-stat.alarm{color:#fff;background:#ab2328;font-size:10px;animation:none}
+#app-view.av-alarming #test-switch,.leaflet-tooltip.sim-near{background:#a62028;color:white;border-color:#ffb1ac}
+@media(max-height:650px){.av-ctrl{bottom:22px;gap:3px}.av-btn{height:31px}}

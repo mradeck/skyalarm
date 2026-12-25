@@ -1,0 +1,2945 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#0a1628">
+  <meta name="description" content="SkyAlarm — Echtzeit-Tiefflieger-Alarm und Geozonen-Karte für Drohnenpiloten">
+  <title>SkyAlarm · Hybrid Preview</title><link rel="stylesheet" href="/hybrid.css">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" type="image/png" sizes="192x192" href="/icon-192x192.png">
+  <link rel="apple-touch-icon" href="/icon-192x192.png">
+  <link rel="stylesheet" href="/leaflet.css">
+  <style>
+    :root {
+      --bg: #0a1628;
+      --panel: #0f1f3a;
+      --text: #e8eef7;
+      --text2: #9aacc6;
+      --border: rgba(255,255,255,0.12);
+      --accent: #00b4d8;
+      --radius: 10px;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; overflow: hidden; }
+
+    /* === APP-VIEW === */
+    #app-view {
+      position: fixed;
+      inset: 0;
+      z-index: 1;
+    }
+
+    #alarm-map {
+      position: absolute;
+      inset: 0;
+    }
+
+    /* Dark-Basemap ohne API-Key: OSM-Tiles per CSS-Filter invertiert
+       (CARTO liefert ohne Key nur noch 'API KEY REQUIRED'-Wasserzeichen-Kacheln) */
+    .tiles-dark { filter: invert(1) hue-rotate(180deg) brightness(.95) contrast(.9) saturate(.7); }
+
+    /* Leaflet setzt die Zoomsteuerung standardmäßig 10 px unter den Kartenrand.
+       Dort liegt jedoch die SkyAlarm-Kopfzeile; deshalb unterhalb davon starten. */
+    #alarm-map .leaflet-top.leaflet-left { top: 46px; }
+    #alarm-map .leaflet-control-attribution {
+      max-width: calc(100vw - 64px);
+      font-size: 9px;
+      line-height: 1.2;
+      text-align: right;
+    }
+
+    .av-topbar {
+      position: absolute;
+      top: 0; left: 0; right: 0;
+      z-index: 1002;
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.4rem 0.6rem;
+      background: rgba(15, 15, 15, 0.82);
+      backdrop-filter: blur(4px);
+    }
+
+    .av-lang {
+      background: rgba(255,255,255,0.1);
+      border: 1px solid rgba(255,255,255,0.2);
+      color: #fff;
+      border-radius: 6px;
+      padding: 0.25rem 0.55rem;
+      cursor: pointer;
+      font-size: 1rem;
+      line-height: 1;
+      white-space: nowrap;
+    }
+
+    .av-loc {
+      flex: 1;
+      font-size: 0.75rem;
+      color: rgba(255,255,255,0.75);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+
+    .av-stat {
+      font-size: 0.72rem;
+      padding: 0.15rem 0.55rem;
+      border-radius: 20px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+
+    .av-stat.watch {
+      background: rgba(60, 200, 80, 0.25);
+      color: #4f4;
+      border: 1px solid #4f4;
+    }
+
+    .av-stat.alarm {
+      background: rgba(255, 50, 50, 0.35);
+      color: #f55;
+      border: 1px solid #f55;
+      animation: av-blink 0.6s ease-in-out infinite;
+    }
+
+    @keyframes av-blink {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.25; }
+    }
+
+    .av-bars {
+      position: absolute;
+      top: 36px; left: 0; right: 0;
+      z-index: 1003;
+      pointer-events: none;
+    }
+    .av-bars > * { pointer-events: auto; }
+    .av-banner {
+      background: rgba(200, 0, 0, 0.92);
+      color: #fff;
+      padding: 0.45rem 1rem;
+      text-align: center;
+      font-size: 0.82rem;
+      font-weight: 700;
+      display: none;
+    }
+    .av-banner.show { display: block; }
+
+    /* Chip in der Kopfzeile: Verbindungsaufbau und Datenquellen-Warnungen (Alarm hat Vorrang, siehe avRenderStatus) */
+    .av-stat.connecting {
+      background: rgba(150, 150, 150, 0.2);
+      color: #ccc;
+      border: 1px solid rgba(200, 200, 200, 0.6);
+    }
+    .av-stat.degraded {
+      background: rgba(255, 179, 0, 0.18);
+      color: #ffb300;
+      border: 1px solid #ffb300;
+    }
+    /* Warnleiste Datenquelle fehlt: Bernstein mit weißer Schrift; "minor" (nur OGN fehlt) dezenter */
+    .av-feedwarn {
+      display: none;
+      background: rgb(160, 90, 0);
+      color: #fff;
+      padding: 0.4rem 1rem;
+      text-align: center;
+      font-size: 0.78rem;
+      font-weight: 700;
+      line-height: 1.3;
+    }
+    .av-feedwarn.show { display: block; }
+    .av-feedwarn.none { font-size: 0.9rem; padding: 0.55rem 1rem; }
+    .av-feedwarn.minor {
+      background: rgba(30, 20, 0, 0.88);
+      color: #ffb300;
+      font-weight: 600;
+      border-bottom: 1px solid rgba(255, 179, 0, 0.6);
+    }
+
+    /* Visueller Alarm-Kanal: pulsierender roter Rahmen. Redundanz zu Beep/Vibration,
+       insbesondere auf iOS, wo Vibration fehlt und Audio hardwareseitig stumm sein kann. */
+    #app-view.av-alarming::after {
+      content: '';
+      position: absolute; inset: 0;
+      pointer-events: none;
+      z-index: 1002;
+      animation: av-alarm-flash 1s ease-in-out infinite;
+    }
+    @keyframes av-alarm-flash {
+      0%, 100% { box-shadow: inset 0 0 0 0 rgba(255, 40, 40, 0); }
+      50%      { box-shadow: inset 0 0 44px 13px rgba(255, 40, 40, 0.85); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      #app-view.av-alarming::after { animation: none; box-shadow: inset 0 0 44px 13px rgba(255, 40, 40, 0.7); }
+    }
+
+    .av-lowalt {
+      position: absolute;
+      bottom: 90px;
+      left: 8px;
+      right: 52px;
+      z-index: 1003;
+      background: rgba(0,0,0,0.82);
+      border: 1px solid rgba(255,170,0,0.6);
+      border-radius: 8px;
+      padding: 0.4rem 0.6rem;
+      font-size: 0.72rem;
+      color: #ffaa00;
+      max-height: 22vh;
+      overflow-y: auto;
+      display: none;
+    }
+    .av-lowalt.show { display: block; }
+    .av-lowalt-row {
+      display: flex;
+      justify-content: space-between;
+      padding: 0.15rem 0;
+      border-bottom: 1px solid rgba(255,170,0,0.15);
+    }
+    .av-lowalt-row:last-child { border-bottom: none; }
+    .av-lowalt-hdr {
+      font-weight: 700;
+      margin-bottom: 0.2rem;
+      font-size: 0.68rem;
+      opacity: 0.7;
+    }
+
+    .av-ctrl {
+      position: absolute;
+      bottom: 38px;
+      right: 8px;
+      z-index: 1002;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .av-btn {
+      width: 34px;
+      height: 34px;
+      background: rgba(0, 0, 0, 0.72);
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      color: #fff;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 15px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0;
+      line-height: 1;
+    }
+    .av-btn.on {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    /* Light-Mode */
+    #app-view.av-light .av-topbar { background: rgba(240, 240, 240, 0.9); }
+    #app-view.av-light .av-lang,
+    #app-view.av-light .av-btn {
+      background: rgba(0, 0, 0, 0.08);
+      border-color: rgba(0, 0, 0, 0.18);
+      color: #222;
+    }
+    #app-view.av-light .av-btn.on {
+      background: #008eaf;
+      border-color: #006f89;
+      color: #fff;
+      box-shadow: 0 0 0 2px rgba(255,255,255,0.9), 0 0 0 4px rgba(0,142,175,0.34);
+    }
+    .av-btn:focus-visible {
+      outline: 2px solid #fff;
+      outline-offset: 2px;
+    }
+    #app-view.av-light .av-btn:focus-visible { outline-color: #006f89; }
+    #app-view.av-light .av-loc { color: #333; }
+    #app-view.av-light .av-stat.watch {
+      background: rgba(0, 160, 40, 0.15);
+      color: #080;
+    }
+    #app-view.av-light .av-stat.connecting {
+      background: rgba(0, 0, 0, 0.06);
+      color: #555;
+      border-color: rgba(0, 0, 0, 0.35);
+    }
+    #app-view.av-light .av-stat.degraded {
+      background: rgba(160, 90, 0, 0.12);
+      color: rgb(160, 90, 0);
+      border-color: rgb(160, 90, 0);
+    }
+    #app-view.av-light .av-feedwarn.minor {
+      background: rgba(255, 244, 220, 0.94);
+      color: rgb(120, 66, 0);
+    }
+    #app-view.av-light .av-lowalt {
+      background: rgba(255,255,255,0.92);
+      border-color: rgba(200,130,0,0.5);
+      color: #b87000;
+    }
+
+    /* Tooltip an Tiefflieger-Markern */
+    .av-tt-low {
+      background: rgba(255,170,0,0.92) !important;
+      color: #000 !important;
+      border: none !important;
+      font-size: 0.7rem;
+      font-weight: 700;
+      padding: 1px 4px !important;
+      border-radius: 3px !important;
+      box-shadow: none !important;
+    }
+    .av-tt-low::before { display: none !important; }
+    /* Tooltip an regulären Fluggeräten (Toggle „av-labels") */
+    .av-tt-norm {
+      background: rgba(20,30,45,0.85) !important;
+      color: #e6f7ff !important;
+      border: 1px solid rgba(34,211,238,0.55) !important;
+      font-size: 0.68rem;
+      font-weight: 600;
+      padding: 1px 4px !important;
+      border-radius: 3px !important;
+      box-shadow: none !important;
+    }
+    .av-tt-norm::before { display: none !important; }
+    #app-view.av-light .av-tt-norm {
+      background: rgba(255,255,255,0.92) !important;
+      color: #033 !important;
+      border-color: rgba(0,150,180,0.6) !important;
+    }
+    /* Sekundär-Spans im Tooltip: Kennung und Einheiten gedimmt, damit Zahlen hervortreten */
+    .av-tt-low .av-cs,
+    .av-tt-low .av-u { color: rgba(0,0,0,0.55) !important; font-weight: 600; }
+    .av-tt-norm .av-cs,
+    .av-tt-norm .av-u { color: rgba(230,247,255,0.55) !important; font-weight: 500; }
+    #app-view.av-light .av-tt-norm .av-cs,
+    #app-view.av-light .av-tt-norm .av-u { color: rgba(3,51,51,0.55) !important; }
+
+    /* Aircraft popup */
+    .ac-popup b { color: var(--accent); }
+    .ac-popup .ac-kind { opacity: 0.7; font-style: italic; }
+    .ac-src {
+      display: inline-block;
+      font-size: 0.62rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      padding: 0 4px;
+      border-radius: 3px;
+      background: rgba(34,211,238,0.18);
+      color: rgba(34,211,238,1);
+      vertical-align: 1px;
+    }
+    #app-view.av-light .ac-src {
+      background: rgba(0,150,180,0.15);
+      color: #0596a8;
+    }
+
+    /* Radius-Info-Overlay (5 s, beim Toggle-Click) */
+    .av-radius-info {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%) scale(0.96);
+      z-index: 1100;
+      background: rgba(15, 25, 40, 0.92);
+      color: #fff;
+      border: 1px solid #ef4444;
+      border-radius: 10px;
+      padding: 0.85rem 1.1rem;
+      font-size: 0.82rem;
+      line-height: 1.45;
+      box-shadow: 0 6px 24px rgba(0,0,0,0.45);
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.18s ease, transform 0.18s ease;
+      max-width: min(92vw, 24rem);
+      width: max-content;
+      text-align: left;
+    }
+    .av-radius-info.show {
+      opacity: 1;
+      transform: translate(-50%, -50%) scale(1);
+    }
+    .av-radius-info .ri-hdr {
+      font-weight: 700;
+      color: #ff5e5e;
+      margin-bottom: 0.3rem;
+      font-size: 0.9rem;
+    }
+    .av-radius-info .ri-row {
+      display: flex;
+      justify-content: space-between;
+      gap: 0.8rem;
+      font-variant-numeric: tabular-nums;
+    }
+    /* Zahlen-Werte, Header und Geschwindigkeitsangaben dürfen nie umbrechen */
+    .av-radius-info .ri-hdr,
+    .av-radius-info .ri-row span:last-child { white-space: nowrap; }
+    .av-radius-info .ri-row span:first-child { opacity: 0.78; flex: 1 1 auto; min-width: 0; }
+    #app-view.av-light .av-radius-info {
+      background: rgba(255,255,255,0.96);
+      color: #222;
+      box-shadow: 0 6px 24px rgba(0,0,0,0.18);
+    }
+
+    /* Einmalige Einführung: kompakter Hinweis zeigt direkt auf den Radius-Button. */
+    .av-radius-hint {
+      position: absolute;
+      z-index: 1101;
+      right: 52px;
+      top: 50%;
+      transform: translateY(-50%) translateX(6px);
+      padding: 0.3rem 0.55rem;
+      border: 1px solid var(--accent);
+      border-radius: 7px;
+      background: rgba(10,20,40,0.94);
+      color: #fff;
+      font-size: 0.74rem;
+      font-weight: 800;
+      letter-spacing: 0.02em;
+      white-space: nowrap;
+      pointer-events: none;
+      opacity: 0;
+    }
+    .av-radius-hint.show {
+      opacity: 1;
+      transform: translateY(-50%) translateX(0);
+      animation: radius-hint-pulse 0.85s ease-in-out infinite;
+    }
+    .av-radius-hint .hint-arrow {
+      color: var(--accent);
+      margin-left: 0.25rem;
+      font-size: 1rem;
+    }
+    #app-view.av-light .av-radius-hint {
+      background: rgba(255,255,255,0.97);
+      color: #17324d;
+      box-shadow: 0 4px 16px rgba(35,62,92,0.2);
+    }
+    @keyframes radius-hint-pulse {
+      0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgba(0,180,216,0.42); }
+      50% { opacity: 0.48; box-shadow: 0 0 0 6px rgba(0,180,216,0); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .av-radius-hint.show { animation: none; }
+    }
+
+    /* === TOP-RIGHT-STACK: Kompakt-Overlay + Detail-Overlay ===
+       Position oben rechts, aber unterhalb der Topbar. Höhe so begrenzt,
+       dass die rechte Steuerleiste (av-ctrl, ca. 230 px ab Boden) frei bleibt. */
+    .tl-stack {
+      position: absolute;
+      top: 44px;
+      right: 8px;
+      z-index: 1003;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      width: min(300px, calc(100% - 60px));
+      max-height: calc(100vh - 290px);
+    }
+
+    /* === STATUS-OVERLAY (kompakt) === */
+    .status-overlay {
+      width: 100%;
+      background: rgba(10, 20, 40, 0.84);
+      border: 1px solid rgba(100, 160, 255, 0.25);
+      border-radius: 8px;
+      padding: 0.45rem 0.65rem;
+      backdrop-filter: blur(5px);
+      font-size: 0.71rem;
+      line-height: 1.5;
+      pointer-events: none;
+    }
+    .status-summary { display: flex; flex-direction: column; gap: 0; }
+    .ms-zones { display: flex; flex-direction: column; gap: 0.05rem; }
+    .ms-zone-item {
+      display: flex;
+      align-items: center;
+      gap: 0.3rem;
+      color: var(--text2);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .ms-zone-item.go { color: #4f4; }
+    .ms-zone-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+    .ms-wind {
+      margin-top: 0.35rem;
+      padding-top: 0.35rem;
+      border-top: 1px solid rgba(255,255,255,0.1);
+      display: flex;
+      align-items: center;
+      gap: 0.4rem;
+      color: var(--text2);
+    }
+    .ms-wind:empty { display: none; }
+    .ms-arrow {
+      display: inline-block;
+      font-size: 1rem;
+      line-height: 1;
+    }
+    .ms-c-warn { color: #ffaa00; font-weight: 700; }
+    .ms-c-nogo { color: #ff5555; font-weight: 700; }
+    .ms-icing {
+      margin-top: 0.35rem;
+      padding-top: 0.35rem;
+      border-top: 1px solid rgba(255,255,255,0.1);
+      color: var(--text2);
+      display: flex;
+      flex-direction: column;
+      gap: 0.05rem;
+    }
+    .ms-icing:empty { display: none; }
+    .ms-icing-line { display: flex; align-items: center; gap: 0.3rem; }
+    .ms-icing-data {
+      font-size: 0.66rem;
+      opacity: 0.75;
+      padding-left: 1.1rem;
+    }
+    .ms-icing .crit { color: #ff5555; font-weight: 700; }
+    .ms-icing .warn { color: #ffaa00; font-weight: 700; }
+    .ms-icing .ok { color: #4f4; font-weight: 600; }
+
+    .ms-ice {
+      margin-top: 0.35rem;
+      padding-top: 0.35rem;
+      border-top: 1px solid rgba(255,255,255,0.1);
+      color: #ff8888;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 0.3rem;
+    }
+    .ms-ice.hidden { display: none; }
+
+    .ms-fog {
+      margin-top: 0.35rem;
+      padding-top: 0.35rem;
+      border-top: 1px solid rgba(255,255,255,0.1);
+      color: #ffcc55;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 0.3rem;
+    }
+    .ms-fog.hidden { display: none; }
+    .ms-fog .ms-fog-data {
+      font-size: 0.65rem;
+      opacity: 0.8;
+      font-weight: 500;
+      margin-left: 0.4rem;
+    }
+    .ms-location {
+      margin-top: 0.35rem;
+      padding-top: 0.35rem;
+      border-top: 1px solid rgba(255,255,255,0.1);
+      color: var(--text2);
+      display: flex;
+      flex-direction: column;
+      gap: 0.05rem;
+    }
+    .ms-location a {
+      color: var(--accent);
+      text-decoration: none;
+      pointer-events: auto;
+    }
+    .ms-coordinates { margin-top: 0.25rem; font-size: 0.68rem; pointer-events: auto; }
+    .ms-coordinates summary { color: var(--accent); cursor: pointer; overflow-wrap: anywhere; }
+    .ms-coordinate-grid { display: grid; gap: 0.18rem; margin-top: 0.3rem; color: var(--text2); font-variant-numeric: tabular-nums; pointer-events: auto; }
+    .ms-coordinate-note { opacity: 0.75; font-size: 0.62rem; line-height: 1.25; }
+    .ms-flight-limit strong { color: var(--accent); }
+    .ms-flight-limit.blocked strong { color: #ef476f; }
+    .ms-flight-limit.unknown strong { color: #f59e0b; }
+
+    /* Light-Mode Status */
+    #app-view.av-light .status-overlay {
+      background: rgba(245,245,245,0.92);
+      border-color: rgba(0,0,0,0.18);
+    }
+    #app-view.av-light .ms-zone-item,
+    #app-view.av-light .ms-wind { color: #444; }
+    #app-view.av-light .ms-zone-item.go { color: #198a3a; }
+    #app-view.av-light .ms-wind { border-top-color: rgba(0,0,0,0.12); }
+    #app-view.av-light .ms-ice { border-top-color: rgba(0,0,0,0.12); color: #b00; }
+    #app-view.av-light .ms-fog { border-top-color: rgba(0,0,0,0.12); color: #b87000; }
+    #app-view.av-light .ms-icing { border-top-color: rgba(0,0,0,0.12); color: #444; }
+    #app-view.av-light .ms-icing .ok { color: #198a3a; }
+    #app-view.av-light .ms-icing .warn { color: #b87000; }
+    #app-view.av-light .ms-icing .crit { color: #b00; }
+    #app-view.av-light .ms-location { color: #444; border-top-color: rgba(0,0,0,0.12); }
+    #app-view.av-light .ms-flight-limit strong { color: #007f9c; }
+    #app-view.av-light .ms-flight-limit.blocked strong { color: #c92f56; }
+    #app-view.av-light .ms-flight-limit.unknown strong { color: #a96700; }
+
+    /* === ZONES OVERLAY (Detailliste, ausklappbar, unter dem Kompakt-Overlay) === */
+    .zones-overlay {
+      width: 100%;
+      flex: 0 1 auto;
+      min-height: 0;
+      background: rgba(15, 15, 15, 0.88);
+      backdrop-filter: blur(4px);
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      border-radius: 8px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      font-size: 0.78rem;
+    }
+    .zones-overlay-hdr {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0.45rem 0.7rem;
+      cursor: pointer;
+      border-bottom: 1px solid rgba(255,255,255,0.12);
+      gap: 0.4rem;
+    }
+    .zones-overlay-hdr-left {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-weight: 600;
+      color: var(--text);
+      flex: 1;
+      min-width: 0;
+    }
+    #zones-overlay-text {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .zones-overlay-cnt {
+      background: rgba(229,57,53,0.85);
+      color: #fff;
+      font-size: 0.65rem;
+      font-weight: 700;
+      padding: 0.1rem 0.45rem;
+      border-radius: 12px;
+      min-width: 20px;
+      text-align: center;
+      flex-shrink: 0;
+    }
+    .zones-overlay-cnt.ok { background: rgba(46,170,80,0.85); }
+    .zones-overlay-chev {
+      color: var(--text2);
+      transition: transform 0.2s;
+      font-size: 0.7rem;
+      flex-shrink: 0;
+    }
+    .zones-overlay-chev.open { transform: rotate(180deg); }
+    .zones-overlay-body {
+      display: none;
+      overflow-y: auto;
+      flex: 1;
+    }
+    .zones-overlay-body.open { display: block; }
+    .zones-overlay-body .z-item {
+      padding: 0.5rem 0.7rem;
+      border-bottom: 1px solid rgba(255,255,255,0.08);
+    }
+    .zones-overlay-body .z-item:last-child { border-bottom: none; }
+    .zones-overlay-body .z-name {
+      font-weight: 600;
+      color: var(--text);
+      word-break: break-word;
+    }
+    .zones-overlay-body .z-row {
+      display: flex;
+      flex-direction: column;
+      margin-bottom: 0.35rem;
+      font-size: 0.72rem;
+    }
+    .zones-overlay-body .z-row:last-child { margin-bottom: 0; }
+    .zones-overlay-body .z-lbl {
+      color: var(--text2);
+      font-size: 0.62rem;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      font-weight: 600;
+    }
+    .zones-overlay-body .z-val { color: var(--text); word-break: break-word; }
+    .zones-overlay-body .z-details {
+      background: rgba(255,255,255,0.04);
+      border: 1px solid rgba(255,255,255,0.08);
+      border-radius: 6px;
+      padding: 0.45rem 0.55rem;
+      margin-top: 0.35rem;
+    }
+    .ctr-height-box {
+      margin-top: 0.45rem;
+      padding: 0.55rem 0.6rem;
+      border: 1px solid rgba(0,180,216,0.42);
+      border-radius: 7px;
+      background: rgba(0,180,216,0.09);
+    }
+    .ctr-height-box.blocked {
+      border-color: rgba(239,71,111,0.5);
+      background: rgba(239,71,111,0.09);
+    }
+    .ctr-height-value {
+      margin-top: 0.12rem;
+      color: var(--accent);
+      font-size: 1rem;
+      font-weight: 800;
+    }
+    .ctr-height-box.blocked .ctr-height-value { color: #ef476f; }
+    .ctr-height-note {
+      margin-top: 0.35rem;
+      color: var(--text2);
+      font-size: 0.65rem;
+      line-height: 1.4;
+    }
+    .ctr-range {
+      margin-top: 0.5rem;
+      padding-top: 0.45rem;
+      border-top: 1px solid rgba(0,180,216,0.25);
+    }
+    .ctr-range-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0,1fr));
+      gap: 0.35rem;
+      margin-top: 0.3rem;
+    }
+    .ctr-range-item {
+      min-width: 0;
+      padding: 0.35rem;
+      border-radius: 5px;
+      background: rgba(255,255,255,0.04);
+    }
+    .ctr-range-value {
+      display: block;
+      margin-top: 0.12rem;
+      color: var(--text);
+      font-weight: 750;
+      white-space: nowrap;
+    }
+
+    /* Light-Mode */
+    #app-view.av-light .zones-overlay {
+      background: rgba(245,245,245,0.92);
+      border-color: rgba(0,0,0,0.18);
+    }
+    #app-view.av-light .zones-overlay-hdr { border-bottom-color: rgba(0,0,0,0.12); }
+    #app-view.av-light .zones-overlay-hdr-left,
+    #app-view.av-light .zones-overlay-body .z-name,
+    #app-view.av-light .zones-overlay-body .z-val { color: #222; }
+    #app-view.av-light .zones-overlay-body .z-item { border-bottom-color: rgba(0,0,0,0.08); }
+    #app-view.av-light .zones-overlay-body .z-details {
+      background: rgba(0,0,0,0.04);
+      border-color: rgba(0,0,0,0.12);
+    }
+    #app-view.av-light .zones-overlay-body .z-lbl { color: #666; }
+    #app-view.av-light .zones-overlay-chev { color: #555; }
+    #app-view.av-light .ctr-height-box { background: rgba(0,180,216,0.08); }
+    #app-view.av-light .ctr-height-box.blocked { background: rgba(239,71,111,0.08); }
+    #app-view.av-light .ctr-range-item { background: rgba(0,0,0,0.04); }
+    #app-view.av-light .ctr-range-value { color: #222; }
+
+    /* === SPLASH === */
+    #splash {
+      position: fixed;
+      inset: 0;
+      z-index: 9999;
+      background: var(--bg);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: flex-start;
+      gap: 0.8rem;
+      padding: max(1rem, calc((100dvh - 650px) / 2)) 1rem 1rem;
+      overflow-y: auto;
+    }
+    #splash.hidden { display: none; }
+    #splash h1 {
+      margin: 0;
+      font-size: 1.7rem;
+      font-weight: 800;
+      letter-spacing: 0.3px;
+      color: var(--accent);
+    }
+    #splash h1 sup {
+      font-size: 0.55rem;
+      color: var(--text2);
+      font-weight: 600;
+      margin-left: 0.4rem;
+      vertical-align: super;
+    }
+    #splash h1 .alarm-red { color: #ef4444; }
+    #splash .splash-srcs {
+      max-width: 22rem;
+      justify-content: center;
+      margin-top: 0.6rem;
+    }
+    #splash .splash-srcs a {
+      color: var(--accent);
+      text-decoration: none;
+    }
+    #splash .splash-srcs a:hover { text-decoration: underline; }
+    /* CTR-Höhenregeln als hervorgehobenes Feature-Chip in der Splash-Button-Reihe */
+    #splash .splash-srcs a.src-feature {
+      border: 1px solid var(--accent);
+      background: rgba(0,180,216,0.18);
+      font-weight: 700;
+    }
+    #splash .splash-srcs a.src-feature:hover { text-decoration: none; background: rgba(0,180,216,0.28); }
+    #splash .splash-foot {
+      font-size: 0.7rem;
+      opacity: 0.55;
+      margin-top: 0.5rem;
+    }
+    #splash .splash-foot a {
+      color: var(--accent);
+      text-decoration: none;
+    }
+    #splash .splash-foot a:hover { text-decoration: underline; }
+    #splash p {
+      margin: 0;
+      color: var(--text2);
+      font-size: 0.85rem;
+      text-align: center;
+      max-width: 22rem;
+    }
+    #splash .splash-btn {
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      border-radius: var(--radius);
+      padding: 0.6rem 1.3rem;
+      font-size: 0.95rem;
+      font-weight: 700;
+      cursor: pointer;
+      margin-top: 0.5rem;
+    }
+    #splash .splash-btn.secondary {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--text);
+      margin-top: 0;
+    }
+    #splash .splash-auto {
+      display: flex;
+      align-items: center;
+      gap: 0.4rem;
+      margin-top: 0.3rem;
+      font-size: 0.78rem;
+      color: var(--text2);
+      cursor: pointer;
+    }
+    #splash .splash-auto input { cursor: pointer; }
+    #splash .splash-other-apps {
+      width: min(22rem, 100%);
+      margin-top: 0.25rem;
+    }
+    #splash .splash-other-label {
+      margin-bottom: 0.4rem;
+      color: var(--text2);
+      font-size: 0.62rem;
+      font-weight: 800;
+      letter-spacing: 0.13em;
+      text-align: center;
+      text-transform: uppercase;
+    }
+    #splash .splash-app-card {
+      display: flex;
+      align-items: center;
+      gap: 0.8rem;
+      padding: 0.65rem 0.8rem;
+      border: 1px solid rgba(0,180,216,0.25);
+      border-radius: var(--radius);
+      background: rgba(0,180,216,0.05);
+      color: var(--text);
+      text-align: left;
+      text-decoration: none;
+    }
+    #splash .splash-app-card:hover {
+      border-color: var(--accent);
+      background: rgba(0,180,216,0.11);
+    }
+    #splash .splash-app-logo {
+      flex: 0 0 102px;
+      font-size: 0.92rem;
+      font-weight: 900;
+      letter-spacing: -0.05em;
+      white-space: nowrap;
+    }
+    #splash .gps2utm-logo .gps-white { color: var(--text); }
+    #splash .gps2utm-logo .gps-two { color: #ef4444; padding: 0 0.03em; }
+    #splash .gps2utm-logo .gps-utm { color: var(--accent); }
+    #splash .skycheck-logo .skycheck-accent,
+    #splash .pointcloud-logo .pointcloud-accent { color: var(--accent); }
+    #splash .pointcloud-logo { white-space: normal; line-height: 1.05; }
+    #splash .splash-app-desc {
+      min-width: 0;
+      color: var(--text2);
+      font-size: 0.7rem;
+      line-height: 1.3;
+    }
+    #splash .splash-app-arrow { margin-left: auto; color: var(--accent); }
+
+    /* === INFO MODAL === */
+    .modal-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 10001;
+      background: rgba(0,0,0,0.7);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 1rem;
+    }
+    .modal-overlay.hidden { display: none; }
+    .modal-content {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      max-width: 28rem;
+      width: 100%;
+      max-height: 80vh;
+      overflow-y: auto;
+      padding: 1.2rem 1.4rem;
+      color: var(--text);
+    }
+    .modal-content h2 {
+      margin: 0 0 0.6rem;
+      font-size: 1.05rem;
+      color: var(--accent);
+    }
+    .modal-content p {
+      font-size: 0.85rem;
+      color: var(--text2);
+      line-height: 1.55;
+      margin: 0 0 0.7rem;
+    }
+    .modal-close {
+      float: right;
+      background: transparent;
+      border: none;
+      color: var(--text2);
+      font-size: 1.4rem;
+      cursor: pointer;
+      line-height: 1;
+    }
+    .modal-content a { color: var(--accent); text-decoration: none; }
+    .modal-content a:hover { text-decoration: underline; }
+    .modal-srcs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      margin-top: 0.5rem;
+      font-size: 0.78rem;
+    }
+    .modal-srcs a {
+      background: rgba(0,180,216,0.1);
+      padding: 0.25rem 0.55rem;
+      border-radius: 6px;
+    }
+
+    /* Das Info-Modal liegt absichtlich außerhalb von #app-view und benötigt
+       deshalb eine eigene Theme-Klasse, die setInterfaceTheme() mitsynchronisiert. */
+    .modal-overlay.av-light {
+      background: rgba(35, 62, 92, 0.38);
+      backdrop-filter: blur(3px);
+    }
+    .modal-overlay.av-light .modal-content {
+      background: rgba(255,255,255,0.98);
+      border-color: #b9cadd;
+      color: #14263d;
+      box-shadow: 0 18px 50px rgba(35,62,92,0.24);
+    }
+    .modal-overlay.av-light .modal-content h2 { color: #008eaf; }
+    .modal-overlay.av-light .modal-content p { color: #4d6684; }
+    .modal-overlay.av-light .modal-close { color: #4d6684; }
+    .modal-overlay.av-light .modal-content a { color: #007f9c; }
+    .modal-overlay.av-light .modal-srcs a {
+      background: #e7f6fa;
+      border: 1px solid #c4e7ef;
+      color: #00758f;
+    }
+
+    /* === PWA BANNER === */
+    .pwa-banner {
+      position: absolute;
+      left: 8px;
+      right: 8px;
+      bottom: 8px;
+      z-index: 1004;
+      padding: 0.6rem 0.8rem;
+      background: var(--panel);
+      border: 1px solid var(--accent);
+      border-radius: var(--radius);
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.7rem;
+      font-size: 0.8rem;
+    }
+    .pwa-banner.show { display: flex; }
+    .pwa-actions { display: flex; gap: 0.4rem; flex-shrink: 0; }
+    .pwa-actions button:first-child {
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      border-radius: 6px;
+      padding: 0.35rem 0.7rem;
+      cursor: pointer;
+      font-weight: 700;
+    }
+    .pwa-actions button:last-child {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 6px;
+      padding: 0.3rem 0.45rem;
+      cursor: pointer;
+      opacity: 0.7;
+    }
+  </style>
+  <script src="/leaflet.js"></script>
+  <script src="coordinate-tools.js"></script>
+</head>
+<body>
+
+  <div id="app-view">
+    <div class="av-topbar" id="av-topbar">
+      <button class="av-lang" id="btn-lang" data-i18n-title="langTitle" title="Sprache">🇩🇪</button>
+      <span class="av-loc" id="av-loc" data-i18n="locInit">Standort wird ermittelt…</span>
+      <span class="av-stat connecting" id="av-stat">… Verbinde</span>
+    </div>
+    <!-- Meldeleiste unter der Kopfzeile: Alarm-Banner oben (hat Vorrang), Datenquellen-Warnung darunter. -->
+    <div class="av-bars" id="av-bars">
+      <div class="av-banner" id="av-banner"></div>
+      <div class="av-feedwarn" id="av-feedwarn" role="status" aria-live="polite"></div>
+    </div>
+    <div class="tl-stack">
+      <div class="status-overlay" id="status-overlay">
+        <div class="status-summary" id="status-summary">
+          <div class="ms-zones" id="ms-zones"></div>
+          <div class="ms-wind" id="ms-wind"></div>
+          <div class="ms-icing" id="ms-icing"></div>
+          <div class="ms-ice hidden" id="ms-ice"></div>
+          <div class="ms-fog hidden" id="ms-fog"></div>
+          <div class="ms-location" id="ms-location"></div>
+        </div>
+      </div>
+      <div class="zones-overlay" id="zones-overlay">
+        <div class="zones-overlay-hdr" id="zones-overlay-hdr">
+          <div class="zones-overlay-hdr-left">
+            <span id="zones-overlay-text" data-i18n="zonesLoading">Geozonen werden geladen…</span>
+            <span class="zones-overlay-cnt ok" id="zones-overlay-cnt">0</span>
+          </div>
+          <span class="zones-overlay-chev" id="zones-overlay-chev">▼</span>
+        </div>
+        <div class="zones-overlay-body" id="zones-overlay-body"></div>
+      </div>
+    </div>
+    <div class="av-lowalt" id="av-lowalt"></div>
+    <div id="alarm-map"></div>
+    <div class="av-ctrl">
+      <button class="av-btn" id="av-gps" data-i18n-title="ctrlGps" title="GPS">⊕</button>
+      <button class="av-btn" id="av-autostart" data-i18n-title="ctrlAutostart" title="Auto-Start">⚡</button>
+      <button class="av-btn on" id="av-zones" data-i18n-title="ctrlZones" title="Geozonen">⬡</button>
+      <button class="av-btn" id="av-radar" data-i18n-title="ctrlRadar" title="Regenradar (DWD)">🌧</button>
+      <button class="av-btn" id="av-labels" data-i18n-title="ctrlLabels" title="Fluggerät-Infos einblenden">✈</button>
+      <button class="av-btn" id="av-radius" data-i18n-title="ctrlRadius" title="Detektionsradius">◎</button>
+      <button class="av-btn" id="av-style" data-i18n-title="ctrlStyle" title="Kartenstil">⧉</button>
+      <button class="av-btn" id="av-theme" data-i18n-title="ctrlTheme" title="Hell/Dunkel">☀</button>
+      <button class="av-btn" id="av-info" data-i18n-title="ctrlInfo" title="Info">ⓘ</button>
+    </div>
+    <div id="av-radius-info" class="av-radius-info"></div>
+    <div id="av-radius-hint" class="av-radius-hint"><span data-i18n="radiusChange">ändern</span><span class="hint-arrow" aria-hidden="true">→</span></div>
+    <div class="pwa-banner" id="pwa-banner">
+      <span>📲 <span data-i18n="pwaText">SkyAlarm als App installieren</span></span>
+      <div class="pwa-actions">
+        <button id="pwa-install" data-i18n="pwaInstall">Installieren</button>
+        <button id="pwa-dismiss" aria-label="Schließen">✕</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="splash">
+    <h1>Sky<span class="alarm-red">Alarm</span> <sup class="l-ver"></sup></h1>
+    <p data-i18n="splashIntro">Echtzeit-Tiefflieger-Alarm und Geozonen-Karte. Für die volle Funktion wird der aktuelle Standort benötigt.</p>
+    <button class="splash-btn" id="splash-gps" data-i18n="splashGps">Standort verwenden</button>
+    <button class="splash-btn secondary" id="splash-default" data-i18n="splashDefault">Mit Standardposition starten (München)</button>
+    <label class="splash-auto"><input type="checkbox" id="splash-auto"><span data-i18n="splashAuto">Beim Start automatisch Standort verwenden</span></label>
+    <p id="splash-status" style="font-size:0.75rem;opacity:0.65;"></p>
+    <div class="splash-other-apps">
+      <div class="splash-other-label" data-i18n="otherApps">Weitere Apps</div>
+      <a class="splash-app-card" href="https://gps2utm.netlify.app/" target="_blank" rel="noopener">
+        <span class="splash-app-logo gps2utm-logo" aria-label="GPS2UTM"><span class="gps-white">GPS</span><span class="gps-two">2</span><span class="gps-utm">UTM</span></span>
+        <span class="splash-app-desc" data-i18n="gps2utmDesc">GPS-Position in UTM, Gauß-Krüger und DHHN2016 umrechnen</span>
+        <span class="splash-app-arrow" aria-hidden="true">→</span>
+      </a>
+      <a class="splash-app-card" href="https://skycheck-de.netlify.app/" target="_blank" rel="noopener">
+        <span class="splash-app-logo skycheck-logo">Sky<span class="skycheck-accent">Check</span></span>
+        <span class="splash-app-desc" data-i18n="skyCheckDesc">Drohnenflugprüfung mit Geozonen, Wetter und Luftrauminformationen</span>
+        <span class="splash-app-arrow" aria-hidden="true">→</span>
+      </a>
+      <a class="splash-app-card" href="https://pointcloud-manager.app/" target="_blank" rel="noopener">
+        <span class="splash-app-logo pointcloud-logo">PointCloud <span class="pointcloud-accent">Manager</span></span>
+        <span class="splash-app-desc" data-i18n="pointCloudDesc">Punktwolken verwalten, prüfen und für weitere Workflows vorbereiten</span>
+        <span class="splash-app-arrow" aria-hidden="true">→</span>
+      </a>
+    </div>
+    <div class="modal-srcs splash-srcs">
+      <a href="https://skycheck-de.netlify.app/ctr-hoehenregeln.html" target="_blank" rel="noopener" class="src-feature">📐 CTR-Höhenregeln</a>
+      <a href="https://adsb.lol/" target="_blank" rel="noopener">adsb.lol</a>
+      <a href="https://adsb.fi/" target="_blank" rel="noopener">adsb.fi</a>
+      <a href="https://www.glidernet.org/" target="_blank" rel="noopener">OGN</a>
+      <a href="https://www.dipul.de/" target="_blank" rel="noopener">DiPUL WMS</a>
+      <a href="https://brightsky.dev/" target="_blank" rel="noopener">BrightSky / DWD</a>
+      <a href="https://www.dwd.de/copyright" target="_blank" rel="noopener">DWD Radar</a>
+      <a href="https://leafletjs.com/" target="_blank" rel="noopener">Leaflet</a>
+      <a href="https://www.openstreetmap.org/" target="_blank" rel="noopener">OpenStreetMap</a>
+      <a href="https://www.esri.com/" target="_blank" rel="noopener">Esri</a>
+      <a href="https://www.michael-radeck.de" target="_blank" rel="noopener">michael-radeck.de</a>
+      <a href="https://ko-fi.com/mradeck/tip" target="_blank" rel="noopener">☕ Ko-fi</a>
+    </div>
+    <p class="splash-foot">SkyAlarm <span class="l-ver"></span> · <a href="https://skycheck-de.netlify.app/" target="_blank" rel="noopener">SkyCheck</a></p>
+  </div>
+
+  <div id="info-modal" class="modal-overlay hidden">
+    <div class="modal-content">
+      <button class="modal-close" id="info-close">×</button>
+      <h2 data-i18n="infoTitle">Über SkyAlarm</h2>
+      <p data-i18n="infoP1">SkyAlarm meldet in Echtzeit Tiefflieger im Umkreis und visualisiert Luftraumzonen (DiPUL). Doppelklick auf die Karte verschiebt das Alarm-Zentrum.</p>
+      <p data-i18n="infoP2">Bei Annäherung eines Flugzeugs unter ca. 300 m Flughöhe innerhalb 2 km wird ein akustisches und vibrierendes Alarmsignal ausgelöst.</p>
+      <p data-i18n="infoLegal">Hinweis: SkyAlarm ist ein Hilfswerkzeug ohne Gewähr. Verantwortung für sicheren Drohnenbetrieb verbleibt vollständig beim Piloten. Daten ohne Garantie.</p>
+      <div class="modal-srcs">
+        <a href="https://adsb.lol/" target="_blank">adsb.lol</a>
+        <a href="https://adsb.fi/" target="_blank">adsb.fi</a>
+        <a href="https://www.glidernet.org/" target="_blank">OGN</a>
+        <a href="https://www.dipul.de/" target="_blank">DiPUL WMS</a>
+        <a href="https://brightsky.dev/" target="_blank">BrightSky / DWD</a>
+        <a href="https://www.dwd.de/copyright" target="_blank">DWD Radar</a>
+        <a href="https://leafletjs.com/" target="_blank">Leaflet</a>
+        <a href="https://www.openstreetmap.org/" target="_blank">OpenStreetMap</a>
+        <a href="https://www.esri.com/" target="_blank">Esri</a>
+        <a href="https://www.multikopterschule.de/Kontakt-Impressum/IMPRESSUM/" target="_blank" rel="noopener">Impressum</a>
+        <a href="https://www.michael-radeck.de" target="_blank">michael-radeck.de</a>
+        <a href="https://ko-fi.com/mradeck/tip" target="_blank">☕ Ko-fi</a>
+      </div>
+      <p style="font-size:0.7rem;opacity:0.55;margin-top:0.8rem;">SkyAlarm <span class="l-ver"></span> · <a href="https://skycheck-de.netlify.app/" target="_blank">SkyCheck</a></p>
+    </div>
+  </div>
+
+  <script>
+    /* [J-VER] Versionsnummer — einzige Stelle */
+    const APP_VER = '26.08.48.2';
+    const APP_VERSION_CODE = 'v' + APP_VER;
+    document.title = `SkyAlarm ${APP_VERSION_CODE} — Tiefflieger-Alarm`;
+    document.querySelectorAll('.l-ver').forEach(e => e.textContent = APP_VERSION_CODE);
+
+    /* [J-I18N] Internationalisierung — DE/EN, alarm-spezifisch */
+    const I18N = {
+      de: {
+        locInit: 'Standort wird ermittelt…',
+        statWatch: '● Beobachte',
+        statConnecting: '… Verbinde',
+        statOnlyOgn: '⚠ Nur OGN',
+        statOnlyAdsb: '⚠ Nur ADS-B',
+        statNoData: '⚠ Keine Daten',
+        warnNoAdsb: 'ADS-B-Daten fehlen – nur OGN-Verkehr überwacht',
+        warnNoOgn: 'OGN-Daten fehlen – nur ADS-B-Verkehr überwacht',
+        warnNoData: 'Keine Luftverkehrsdaten – Alarm nicht aktiv',
+        statAlarm: n => '⚠ ' + n + ' Flugzeug' + (n > 1 ? 'e' : ''),
+        ctrlGps: 'Aktuellen Standort verwenden',
+        ctrlAutostart: 'Auto-Start: beim Öffnen direkt den Standort verwenden',
+        ctrlZones: 'Geozonen ein/aus',
+        ctrlRadar: 'Regenradar (DWD) ein/aus — nur Deutschland',
+        ctrlLabels: 'Fluggerät-Infos dauerhaft einblenden',
+        ctrlRadius: 'Detektionsradius umschalten',
+        ctrlStyle: 'Kartenstil wechseln',
+        ctrlTheme: 'Hell/Dunkel umschalten',
+        ctrlInfo: 'Über SkyAlarm',
+        riHdr: 'Detektionsradius',
+        riReact: 'Reaktionszeit',
+        riAt: 'bei',
+        radiusChange: 'ändern',
+        langTitle: 'Sprache wechseln',
+        lowAltHdr: '⚠ Tiefflieger (<300 m)',
+        splashIntro: 'Echtzeit-Tiefflieger-Alarm und Geozonen-Karte. Für die volle Funktion wird der aktuelle Standort benötigt.',
+        splashGps: 'Standort verwenden',
+        splashDefault: 'Mit Standardposition starten (München)',
+        splashAuto: 'Beim Start automatisch Standort verwenden',
+        splashWaiting: 'Standort wird abgefragt…',
+        splashDenied: 'Standortzugriff verweigert. Standardposition wird verwendet.',
+        otherApps: 'Weitere Apps',
+        gps2utmDesc: 'GPS-Position in UTM, Gauß-Krüger und DHHN2016 umrechnen',
+        skyCheckDesc: 'Drohnenflugprüfung mit Geozonen, Wetter und Luftrauminformationen',
+        pointCloudDesc: 'Punktwolken verwalten, prüfen und für weitere Workflows vorbereiten',
+        infoTitle: 'Über SkyAlarm',
+        infoP1: 'SkyAlarm meldet in Echtzeit Tiefflieger im Umkreis und visualisiert Luftraumzonen (DiPUL). Doppelklick auf die Karte verschiebt das Alarm-Zentrum.',
+        infoP2: 'Bei Annäherung eines Flugzeugs unter ca. 300 m Flughöhe innerhalb 2 km wird ein akustisches und vibrierendes Alarmsignal ausgelöst.',
+        infoLegal: 'Hinweis: SkyAlarm ist ein Hilfswerkzeug ohne Gewähr. Verantwortung für sicheren Drohnenbetrieb verbleibt vollständig beim Piloten. Daten ohne Garantie.',
+        pwaText: 'SkyAlarm als App installieren',
+        pwaInstall: 'Installieren',
+        zonesLoading: 'Geozonen werden geladen…',
+        zonesNearby: 'Luftraumzonen in der Nähe',
+        zonesNone: 'Keine Luftraumeinschränkungen erkannt.',
+        zonesCount: n => `Es liegen Einschränkungen durch ${n} geografische Gebiet${n > 1 ? 'e' : ''} vor:`,
+        lblType: 'Typ',
+        lblLower: 'Untere Grenze',
+        lblUpper: 'Obere Grenze',
+        lblLegal: 'Rechtshinweis',
+        ctrZoneLabel: n => `CTR Zone ${n}`,
+        ctrMaxAgl: 'Maximale Flughöhe',
+        ctrIndividual: 'Individuelle FVK-Freigabe erforderlich',
+        ctrGeneral: 'Allgemeine FVK-Freigabe',
+        ctrGround: 'Geländehöhe am Standort',
+        ctrAirportRef: 'Flugplatzhöhe (Bezugshöhe)',
+        ctrMaxMsl: 'Maximale UAS-Höhe',
+        ctrCalculation: 'Rechenweg',
+        ctrHeightUnknown: n => `CTR Zone ${n}: Maximalhöhe nicht zuverlässig berechenbar`,
+        ctrElevationNote: 'Geländehöhe automatisch ermittelt (Open-Meteo, Näherungswert). Bindend sind DiPUL und die jeweilige NfL.',
+        ctrNoElevation: 'Geländehöhe nicht verfügbar – keine zuverlässige Höhenberechnung möglich.',
+        ctrTerrainRangeTitle: '100-m-Geländekorridor',
+        ctrMinMaxAgl: 'Geringste Maximalflughöhe',
+        ctrMaxMaxAgl: 'Größte Maximalflughöhe',
+        ctrTerrainRange: 'Geländespanne',
+        ctrTerrainRangeNote: n => `Aus ${n} Geländestützpunkten im 100-m-Kreis; gilt für die am Mittelpunkt erkannte CTR-Zone.`,
+        msGroundMsl: 'Geländehöhe',
+        msMaxFlight: 'Maximale Flughöhe',
+        msFlightUnknown: 'CTR-Höhe nicht berechenbar',
+        msOpenDipul: 'Punkt in DiPUL öffnen',
+        msNoRestr: '✓ Keine Einschränkungen', msGusts: 'Böen',
+        msAirport: 'Flughafen', msAerodrome: 'Flugplatz', msCTR: 'Kontrollzone',
+        msProhibited: 'Flugverbot', msTempRestr: 'Temp. Einschränkung',
+        msHighway: 'Autobahn', msFedRoad: 'Bundesstraße', msWaterway: 'Wasserstraße',
+        msNature: 'Naturschutz', msResidential: 'Siedlung', msMilitary: 'Militär',
+        msIndustry: 'Industrie/Energie', msHospital: 'Krankenhaus',
+        iceAlertShort: (mm, t) => `Eisalarm: ${mm} mm bei ${t} °C`,
+        fogAlertShort: vis => `Nebel: Sicht ${vis < 1000 ? vis + ' m' : (vis / 1000).toFixed(1) + ' km'}`,
+        fogAlertHaze: (vis, sp) => `Dichter Dunst: Sicht ${(vis / 1000).toFixed(1)} km · Δ ${sp.toFixed(1)} °C`,
+        fogAlertSpread: sp => `Nebelbildung wahrscheinlich · Δ ${sp.toFixed(1)} °C`,
+        lblIcing50: 'Vereisung 50 m',
+        dpCrit: 'Kritische Vereisung',
+        dpFog: 'Nebelgefahr / Klareis',
+        dpClear: 'Keine Gefahr',
+        ac_helo: 'Helikopter',
+        ac_glider: 'Segelflieger',
+        ac_airship: 'Luftschiff',
+        ac_parachute: 'Fallschirm',
+        ac_paraglider: 'Gleitschirm/Drachen',
+        ac_drone: 'Drohne',
+      },
+      en: {
+        locInit: 'Determining location…',
+        statWatch: '● Watching',
+        statConnecting: '… Connecting',
+        statOnlyOgn: '⚠ OGN only',
+        statOnlyAdsb: '⚠ ADS-B only',
+        statNoData: '⚠ No data',
+        warnNoAdsb: 'ADS-B data missing – only OGN traffic is monitored',
+        warnNoOgn: 'OGN data missing – only ADS-B traffic is monitored',
+        warnNoData: 'No air traffic data – alarm not active',
+        statAlarm: n => '⚠ ' + n + ' aircraft',
+        ctrlGps: 'Use current location',
+        ctrlAutostart: 'Auto-start: use location immediately on launch',
+        ctrlZones: 'Toggle airspace zones',
+        ctrlRadar: 'Toggle rain radar (DWD) — Germany only',
+        ctrlLabels: 'Show aircraft labels permanently',
+        ctrlRadius: 'Cycle detection radius',
+        ctrlStyle: 'Cycle map style',
+        ctrlTheme: 'Toggle light/dark',
+        ctrlInfo: 'About SkyAlarm',
+        riHdr: 'Detection radius',
+        riReact: 'Reaction time',
+        riAt: 'at',
+        radiusChange: 'change',
+        langTitle: 'Switch language',
+        lowAltHdr: '⚠ Low-altitude aircraft (<300 m)',
+        splashIntro: 'Real-time low-altitude aircraft alert and airspace map. Full functionality requires your current location.',
+        splashGps: 'Use my location',
+        splashDefault: 'Start with default position (Munich)',
+        splashAuto: 'Auto-use my location on startup',
+        splashWaiting: 'Requesting location…',
+        splashDenied: 'Location denied. Using default position.',
+        otherApps: 'More apps',
+        gps2utmDesc: 'Convert a GPS position to UTM, Gauss-Krueger and DHHN2016',
+        skyCheckDesc: 'Drone flight check with geo-zones, weather and airspace information',
+        pointCloudDesc: 'Manage, inspect and prepare point clouds for further workflows',
+        infoTitle: 'About SkyAlarm',
+        infoP1: 'SkyAlarm reports nearby low-altitude aircraft in real time and displays airspace zones (DiPUL). Double-click the map to move the alarm center.',
+        infoP2: 'When an aircraft below ~300 m altitude approaches within 2 km, an acoustic and vibrating alarm is triggered.',
+        infoLegal: 'Disclaimer: SkyAlarm is an auxiliary tool without warranty. Responsibility for safe drone operation remains entirely with the pilot. Data without guarantee.',
+        pwaText: 'Install SkyAlarm as app',
+        pwaInstall: 'Install',
+        zonesLoading: 'Loading airspace zones…',
+        zonesNearby: 'Airspace zones nearby',
+        zonesNone: 'No airspace restrictions detected.',
+        zonesCount: n => `${n} geographic area${n > 1 ? 's' : ''} with restrictions:`,
+        lblType: 'Type',
+        lblLower: 'Lower limit',
+        lblUpper: 'Upper limit',
+        lblLegal: 'Legal reference',
+        ctrZoneLabel: n => `CTR zone ${n}`,
+        ctrMaxAgl: 'Maximum flight height',
+        ctrIndividual: 'Individual ATC clearance required',
+        ctrGeneral: 'General ATC clearance',
+        ctrGround: 'Terrain elevation at location',
+        ctrAirportRef: 'Aerodrome elevation (reference)',
+        ctrMaxMsl: 'Maximum UAS altitude',
+        ctrCalculation: 'Calculation',
+        ctrHeightUnknown: n => `CTR zone ${n}: maximum height cannot be calculated reliably`,
+        ctrElevationNote: 'Terrain elevation is determined automatically (Open-Meteo, approximate). DiPUL and the applicable NfL remain authoritative.',
+        ctrNoElevation: 'Terrain elevation unavailable – no reliable height calculation is possible.',
+        ctrTerrainRangeTitle: '100 m terrain corridor',
+        ctrMinMaxAgl: 'Lowest maximum flight height',
+        ctrMaxMaxAgl: 'Highest maximum flight height',
+        ctrTerrainRange: 'Terrain elevation range',
+        ctrTerrainRangeNote: n => `Based on ${n} terrain samples within a 100 m circle; applies to the CTR zone identified at the centre.`,
+        msGroundMsl: 'Terrain elevation',
+        msMaxFlight: 'Maximum flight height',
+        msFlightUnknown: 'CTR height cannot be calculated',
+        msOpenDipul: 'Open point in DiPUL',
+        msNoRestr: '✓ No restrictions', msGusts: 'Gusts',
+        msAirport: 'Airport', msAerodrome: 'Airfield', msCTR: 'Control Zone',
+        msProhibited: 'No-fly Zone', msTempRestr: 'Temp. Restriction',
+        msHighway: 'Motorway', msFedRoad: 'Federal Road', msWaterway: 'Waterway',
+        msNature: 'Nature Reserve', msResidential: 'Residential', msMilitary: 'Military',
+        msIndustry: 'Industry/Energy', msHospital: 'Hospital',
+        iceAlertShort: (mm, t) => `Ice alert: ${mm} mm at ${t} °C`,
+        fogAlertShort: vis => `Fog: visibility ${vis < 1000 ? vis + ' m' : (vis / 1000).toFixed(1) + ' km'}`,
+        fogAlertHaze: (vis, sp) => `Dense haze: visibility ${(vis / 1000).toFixed(1)} km · Δ ${sp.toFixed(1)} °C`,
+        fogAlertSpread: sp => `Fog formation likely · Δ ${sp.toFixed(1)} °C`,
+        lblIcing50: 'Icing 50 m',
+        dpCrit: 'Critical icing risk',
+        dpFog: 'Fog risk / Clear ice',
+        dpClear: 'No risk',
+        ac_helo: 'Helicopter',
+        ac_glider: 'Glider',
+        ac_airship: 'Airship',
+        ac_parachute: 'Parachutist',
+        ac_paraglider: 'Paraglider/Hang-glider',
+        ac_drone: 'Drone',
+      }
+    };
+    let LANG = localStorage.getItem('skyalarm-lang') || 'de';
+    function _t(k) { return (I18N[LANG] || I18N.de)[k] ?? I18N.de[k] ?? k; }
+    function applyLang() {
+      document.documentElement.lang = LANG;
+      document.querySelectorAll('[data-i18n]').forEach(el => {
+        const v = _t(el.getAttribute('data-i18n'));
+        if (typeof v === 'string') el.textContent = v;
+      });
+      document.querySelectorAll('[data-i18n-title]').forEach(el => {
+        const v = _t(el.getAttribute('data-i18n-title'));
+        if (typeof v === 'string') el.title = v;
+      });
+      const lb = document.getElementById('btn-lang');
+      if (lb) lb.textContent = LANG === 'en' ? '🇬🇧' : '🇩🇪';
+      // Falls bereits initialisiert, Status- und Lowalt-Header neu rendern
+      if (AV.lat != null) { avRefreshTexts(); }
+    }
+    function $(id) { return document.getElementById(id); }
+
+    /* HTML-Escaping für Fremddaten (Callsigns aus ADS-B/OGN, DiPUL-Zonennamen), die per
+       innerHTML / Leaflet bindPopup / bindTooltip ins DOM gelangen. OGN-Gerätenamen sind
+       frei registrierbar; ohne Escaping wären sie ein Stored-XSS-Vektor. Nur für HTML-Sinks
+       nötig — textContent-Ziele escapen der Browser bereits selbst. */
+    function escapeHtml(s) {
+      return String(s == null ? '' : s).replace(/[&<>"']/g, c =>
+        ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+    function avRefreshTexts() {
+      avRenderStatus();
+      // Tiefflieger-Header beim nächsten Poll-Tick aktualisiert sich automatisch.
+      // Zonen-Liste neu rendern (Header und Labels sprachabhängig)
+      if (typeof updateZonesOverlay === 'function') updateZonesOverlay();
+      // Status-Overlay (Kompakt) ebenfalls neu rendern
+      if (typeof renderStatusOverlay === 'function') renderStatusOverlay(AV.lastWeather, AV.lastZones || []);
+    }
+
+    /* [J-CONFIG] Konstanten und Konfiguration */
+    const DIPUL_WMS_URL = 'https://uas-betrieb.de/geoservices/dipul/wms';
+    const ADSB_URL = '/.netlify/functions/adsb';   // Proxy für adsb.lol (primär) / adsb.fi (Fallback); airplanes.live ist geschlossen (HTTP 403)
+    const OGN_URL = '/.netlify/functions/ogn';   // Proxy für live.glidernet.org/lxml.php
+    const BRIGHTSKY_URL = 'https://api.brightsky.dev/weather';
+    const ELEVATION_URL = 'https://api.open-meteo.com/v1/elevation'; // Geländehöhe (Copernicus DEM, MSL/EGM), CORS, kostenlos
+    const THEME_STORAGE_KEY = 'skyalarm-theme';
+    // DWD-Niederschlagsradar (GeoServer WMS, GeoNutzV: entgeltfrei, Quellenangabe Pflicht; nur DE).
+    // Als Bild-Overlay (L.tileLayer.wms) — kein CORS nötig, kein API-Key. Standardmäßig AUS.
+    const DWD_WMS_URL = 'https://maps.dwd.de/geoserver/dwd/wms';
+    const DWD_RADAR_LAYER = 'Niederschlagsradar';
+    const DWD_ATTRIBUTION = '© <a href="https://www.dwd.de/copyright" target="_blank" rel="noopener">Deutscher Wetterdienst</a>';
+    const DIPUL_ATTRIBUTION = 'DiPUL / DFS, '
+      + '<a href="https://www.dipul.de/homepage/de/informationen/geografische-gebiete/download/" target="_blank" rel="noopener">dipul</a>, '
+      + '<a href="https://creativecommons.org/licenses/by-nd/4.0/deed.de" target="_blank" rel="noopener">CC BY-ND 4.0</a>';
+    const DIPUL_ALL_LAYERS = 'bahnanlagen,behoerden,binnenwasserstrassen,bundesautobahnen,bundesstrassen,diplomatische_vertretungen,ffh-gebiete,flugbeschraenkungsgebiete,flughaefen,flugplaetze,freibaeder,haengegleiter,inaktive_temporaere_betriebseinschraenkungen,industrieanlagen,internationale_organisationen,justizvollzugsanstalten,kontrollzonen,kraftwerke,krankenhaeuser,labore,militaerische_anlagen,modellflugplaetze,nationalparks,naturschutzgebiete,polizei,schifffahrtsanlagen,seewasserstrassen,sicherheitsbehoerden,stromleitungen,temporaere_betriebseinschraenkungen,umspannwerke,vogelschutzgebiete,windkraftanlagen,wohngrundstuecke';
+    // Zur Laufzeit als defekt erkannte DiPUL-Layer (GeoServer-ServiceException).
+    // Nur in-memory pro Session: ein von DiPUL reparierter Layer erscheint nach Reload
+    // automatisch wieder, da das Set beim Neuladen leer startet.
+    const dipulBadLayers = new Set();
+    function getActiveDipulLayers() {
+      return DIPUL_ALL_LAYERS.split(',').filter(l => !dipulBadLayers.has(l)).join(',');
+    }
+
+    /* [J-STATE] Anwendungs-State */
+    const AV = {
+      map: null, tileL: null, dipulL: null, radarL: null, acLayer: null, trailLayer: null, trails: {},
+      radiusCirc: null, scanCirc: null, posMarker: null,
+      interval: null, beepInterval: null, weatherInterval: null, wakeLock: null,
+      lat: null, lon: null, groundElevM: null,
+      gpsAltitudeM: null, gpsAltitudeAccuracyM: null,
+      geoidSeparationM: null, geoidCoordinateKey: '',
+      lastZones: [], lastWeather: null,
+      zonesOn: true, radarOn: false, lightMode: false, alarmOn: false, allLabels: false, autoStart: false, styleIdx: 0,
+      openPopupHex: null,
+      _polling: false, lastPlanes: null, alarmMissCount: 0, alarmCount: 0, ALARM_HOLD: 2,   /* endet am 2. leeren Zyklus ≈ 10 s */
+      health: null,   /* Quellen-Zustand, siehe avNextHealth() */
+      RADIUS_KM: 2, POLL_MS: 5000, ALT_LIMIT_FT: 984, SCAN_KM: 18.52, TRAIL_SEC: 60,
+      RADIUS_OPTS: [2, 4, 6], radiusIdx: 0, radiusInfoTimer: null, radiusIntroShown: false,
+      WEATHER_POLL_MS: 600000, /* alle 10 min Wetter aktualisieren */
+      STYLES: [
+        { n: 'Dark', u: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', a: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' , s: 'abc', dark: true },
+        { n: 'OSM', u: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', a: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' , s: 'abc' },
+        { n: 'Satellit', u: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', a: '© Esri', s: '' },
+      ]
+    };
+
+    /* [J-FETCHZONES] DiPUL WMS GetFeatureInfo — δ-Formel empirisch kalibriert */
+    function buildGfiUrl(layers, bbox) {
+      return `${DIPUL_WMS_URL}?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetFeatureInfo`
+        + `&FORMAT=image/png&TRANSPARENT=true`
+        + `&QUERY_LAYERS=${layers}&LAYERS=${layers}`
+        + `&CRS=EPSG:4326&BBOX=${bbox}&WIDTH=101&HEIGHT=101&I=50&J=50`
+        + `&INFO_FORMAT=text/html&FEATURE_COUNT=50`;
+    }
+
+    // GeoServer signalisiert einen defekten Layer mit einer ServiceException, die
+    // (untypisch) mit HTTP 200 ausgeliefert wird. Erkennung daher über den Body.
+    function isServiceException(html) { return /ServiceException/i.test(html); }
+
+    const FT_TO_M = 0.3048;
+    function altitudeToMetres(value, unit) {
+      const n = Number(value);
+      if (!Number.isFinite(n)) return null;
+      if (String(unit || '').toLowerCase() === 'ft') return n * FT_TO_M;
+      if (String(unit || '').toLowerCase() === 'm') return n;
+      return null;
+    }
+
+    function isCtrZone(zone) {
+      const type = `${zone?.type || ''} ${zone?.typeDetail || ''}`.toUpperCase();
+      return Boolean(zone?.isCtr || type.includes('CONTROL_ZONE') || type.includes('KONTROLLZONE') || type.trim() === 'CTR');
+    }
+
+    function parseZoneHtml(html) {
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      const tables = doc.querySelectorAll('table.featureInfo');
+      const params = [];
+      tables.forEach(table => {
+        const headers = Array.from(table.querySelectorAll('th')).map(th => th.textContent.trim().toLowerCase());
+        const rows = table.querySelectorAll('tr');
+        for (let i = 1; i < rows.length; i++) {
+          const cells = rows[i].querySelectorAll('td');
+          if (cells.length !== headers.length) continue;
+          const f = {};
+          headers.forEach((h, idx) => f[h] = cells[idx].textContent.trim());
+          const rawName = f.name || f.generated_name_de || f.bezeichnung || '';
+          const rawType = f.type_code || f.geozone_art || 'Spezifische Geozone';
+          const typeDetail = f.type_code_detail || '';
+          const type = typeDetail || rawType;
+          const name = rawName || type;
+          const extRef = f.external_reference || f.identifikation || '';
+          const zoneMatch = /^U_CONTROL_ZONE_([1-4])$/i.exec(typeDetail);
+          const zoneNum = zoneMatch ? Number(zoneMatch[1]) : null;
+          const isCtr = rawType.toUpperCase() === 'KONTROLLZONE' || typeDetail.toUpperCase() === 'CTR' || Boolean(zoneMatch);
+          const lowerRaw = f.lower_limit_altitude || f.untere_grenze || '0.0';
+          let lowerRef = f.lower_limit_alt_ref || 'AGL';
+          let lowerUnit = f.lower_limit_unit || 'm';
+          const lowerMslM = String(lowerRef).toUpperCase() === 'MSL'
+            ? altitudeToMetres(lowerRaw, lowerUnit)
+            : null;
+          let lower = lowerRaw;
+          if (Number(lower) === 0 && String(lowerRef).toUpperCase() === 'AGL') lower = 'GND';
+          else lower = `${lower} ${lowerUnit} ${lowerRef}`.trim();
+          let upper = f.upper_limit_altitude || f.obere_grenze || '';
+          let upperRef = f.upper_limit_alt_ref || '';
+          let upperUnit = f.upper_limit_unit || '';
+          if (upper === '99999.0' || upper === 'UNL') upper = 'UNL';
+          else if (upper) upper = `${upper} ${upperUnit} ${upperRef}`.trim();
+          else upper = '—';
+          const legal = f.legal_ref || f.rechtliche_grundlage || '—';
+          params.push({
+            fid: f.fid || '',
+            name: name + (!isCtr && rawName && extRef && extRef !== 'null' ? ` (${extRef})` : ''),
+            type, typeDetail, rawType, zoneNum, isCtr,
+            lower, lowerRaw: Number(lowerRaw), lowerRef, lowerUnit, lowerMslM,
+            upper, legal, color: zoneColor(type)
+          });
+        }
+      });
+      return params;
+    }
+
+    // WMS-Karten-Overlay auf die bereinigte Layerliste umstellen, damit GeoServer
+    // nach Aussortieren eines defekten Layers auch die Kacheln (GetMap) wieder rendert.
+    function refreshDipulOverlay() {
+      if (AV.dipulL) AV.dipulL.setParams({ layers: getActiveDipulLayers() });
+    }
+
+    // Recovery: GeoServer rendert alles-oder-nichts. Ein einziger defekter Layer
+    // lässt die kombinierte Abfrage scheitern. Daher jeden Layer einzeln abfragen,
+    // Treffer der intakten Layer zusammenführen und NUR bei echter ServiceException
+    // (nicht bei Netzwerk-/HTTP-Fehler) den Layer dauerhaft (pro Session) sperren.
+    async function fetchZonesPerLayer(layersCsv, bbox) {
+      const layers = layersCsv.split(',');
+      const results = await Promise.allSettled(layers.map(async layer => {
+        const r = await fetch(buildGfiUrl(layer, bbox));
+        if (!r.ok) { const e = new Error('http'); e.transient = true; throw e; }
+        const html = await r.text();
+        if (isServiceException(html)) { const e = new Error('svc'); e.serviceException = true; throw e; }
+        return parseZoneHtml(html);
+      }));
+      const params = [];
+      let changed = false;
+      results.forEach((res, i) => {
+        if (res.status === 'fulfilled') params.push(...res.value);
+        else if (res.reason && res.reason.serviceException && !dipulBadLayers.has(layers[i])) {
+          dipulBadLayers.add(layers[i]); changed = true;
+        }
+        // Netzwerk-/HTTP-Fehler (res.reason.transient): Layer bleibt aktiv, nur diesmal übersprungen.
+      });
+      if (changed) refreshDipulOverlay();
+      return params;
+    }
+
+    async function fetchZones(lat, lon, radiusM = 100) {
+      const bboxForRadius = queryRadiusM => {
+        const delta = Math.max(0.001134, queryRadiusM * 101 / (4 * 111320));
+        return `${lat - delta},${lon - delta},${lat + delta},${lon + delta}`;
+      };
+      const bbox = bboxForRadius(radiusM);
+      const activeL = getActiveDipulLayers();
+      const exactCtrPromise = (async () => {
+        try {
+          const r = await fetch(buildGfiUrl('kontrollzonen', bboxForRadius(5)));
+          if (!r.ok) return null;
+          const html = await r.text();
+          if (isServiceException(html)) return null;
+          return parseZoneHtml(html).filter(isCtrZone).map(z => ({ ...z, ctrExact: true }));
+        } catch { return null; }
+      })();
+      let params = [];
+      try {
+        const r = await fetch(buildGfiUrl(activeL, bbox));
+        if (r.ok) {
+          const html = await r.text();
+          params = isServiceException(html)
+            ? await fetchZonesPerLayer(activeL, bbox)
+            : parseZoneHtml(html);
+        }
+      } catch (e) { /* einzelne CTR-Abfrage kann dennoch erfolgreich sein */ }
+
+      const exactCtr = await exactCtrPromise;
+      if (exactCtr) params = params.filter(z => !isCtrZone(z)).concat(exactCtr);
+      else params = params.map(z => isCtrZone(z) ? { ...z, ctrExact: false } : z);
+
+      const seen = new Set();
+      return params.filter(z => {
+        const key = z.fid || `${z.name}|${z.type}|${z.lower}|${z.upper}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      }).sort((a, b) => Number(isCtrZone(b)) - Number(isCtrZone(a)));
+    }
+
+    function computeCtrFlightInfo(zone, groundMslM) {
+      const n = Number(zone?.zoneNum);
+      if (![1, 2, 3, 4].includes(n)) return null;
+      if (n === 1) return { zoneNum: 1, requiresIndividual: true, available: true };
+      if (!zone.ctrExact || !Number.isFinite(groundMslM) || !Number.isFinite(zone.lowerMslM)) {
+        return { zoneNum: n, requiresIndividual: false, available: false };
+      }
+      const referenceAglM = n === 2 ? 25 : n === 3 ? 45 : 100;
+      const airportElevationMslM = zone.lowerMslM - referenceAglM;
+      const mslHeadroomM = zone.lowerMslM - groundMslM;
+      const rawAglM = n === 4
+        ? Math.min(100, Math.max(50, mslHeadroomM))
+        : Math.min(referenceAglM, mslHeadroomM);
+      const maxAglM = Math.max(0, Math.floor(rawAglM + 1e-9));
+      const maxMslM = Math.floor(groundMslM + maxAglM + 1e-9);
+      const lowerLimitRounded = Math.round(zone.lowerMslM);
+      const groundRounded = Math.round(groundMslM);
+      const calculation = n === 4
+        ? `min(100 m, max(50 m, ${lowerLimitRounded} m − ${groundRounded} m)) = ${maxAglM} m AGL`
+        : `min(${referenceAglM} m, ${lowerLimitRounded} m − ${groundRounded} m) = ${maxAglM} m AGL`;
+      return {
+        zoneNum: n,
+        requiresIndividual: maxAglM <= 0,
+        available: true,
+        maxAglM,
+        maxMslM,
+        groundMslM: groundRounded,
+        airportElevationMslM: Math.round(airportElevationMslM),
+        referenceLimitMslM: lowerLimitRounded,
+        calculation,
+      };
+    }
+
+    function computeCtrTerrainRange(zone, terrainProfile) {
+      if (![2, 3, 4].includes(Number(zone?.zoneNum)) || !terrainProfile?.samples?.length) return null;
+      const values = terrainProfile.samples
+        .map(sample => ({
+          elevationMslM: Number(sample.elevationMslM),
+          flight: computeCtrFlightInfo(zone, Number(sample.elevationMslM)),
+        }))
+        .filter(sample => Number.isFinite(sample.elevationMslM) && sample.flight?.available);
+      if (!values.length) return null;
+      return {
+        radiusM: terrainProfile.radiusM,
+        sampleCount: values.length,
+        minMaxAglM: Math.min(...values.map(sample => sample.flight.maxAglM)),
+        maxMaxAglM: Math.max(...values.map(sample => sample.flight.maxAglM)),
+        minTerrainMslM: Math.round(Math.min(...values.map(sample => sample.elevationMslM))),
+        maxTerrainMslM: Math.round(Math.max(...values.map(sample => sample.elevationMslM))),
+      };
+    }
+
+    function applyCtrFlightInfo(zones, groundMslM, terrainProfile) {
+      return (zones || []).map(z => isCtrZone(z)
+        ? { ...z, ctrFlight: computeCtrFlightInfo(z, groundMslM), ctrTerrainRange: computeCtrTerrainRange(z, terrainProfile) }
+        : z);
+    }
+
+    function zoneColor(t = '') {
+      t = t.toUpperCase();
+      if (t.includes('CONTROL_ZONE') || t.includes('CTR')) return '#f59e0b';
+      if (t.includes('RESTRICTED') || t.includes('PROHIBITED')) return '#ef4444';
+      if (t.includes('DANGER')) return '#f97316';
+      if (t.includes('AIRPORT') || t.includes('HELIPORT')) return '#f59e0b';
+      if (t.includes('NATIONAL_PARK') || t.includes('NATURE')) return '#22c55e';
+      if (t.includes('MILITARY')) return '#a855f7';
+      if (t.includes('POPULATED')) return '#38bdf8';
+      return '#64748b';
+    }
+
+    function getLegalLink(text) {
+      const base = "https://www.dipul.de/homepage/de/informationen/geografische-gebiete/rechtsgrundlagen/";
+      const match = (text || '').match(/\((\d+)\.\)/);
+      if (match && match[1]) {
+        const num = parseInt(match[1], 10);
+        return `${base}#/accordion-1-${num - 1}`;
+      }
+      return base;
+    }
+
+    function ctrHeightHtml(z) {
+      if (!isCtrZone(z) || !z.zoneNum) return '';
+      const f = z.ctrFlight;
+      const range = z.ctrTerrainRange;
+      const rangeHtml = range ? `<div class="ctr-range">
+        <div class="z-lbl">${_t('ctrTerrainRangeTitle')}</div>
+        <div class="ctr-range-grid">
+          <div class="ctr-range-item"><span class="z-lbl">${_t('ctrMinMaxAgl')}</span><span class="ctr-range-value">${range.minMaxAglM} m AGL</span></div>
+          <div class="ctr-range-item"><span class="z-lbl">${_t('ctrMaxMaxAgl')}</span><span class="ctr-range-value">${range.maxMaxAglM} m AGL</span></div>
+        </div>
+        <div class="z-row" style="margin-top:0.4rem"><span class="z-lbl">${_t('ctrTerrainRange')}</span><span class="z-val">${range.minTerrainMslM}–${range.maxTerrainMslM} m MSL</span></div>
+        <div class="ctr-height-note">${_t('ctrTerrainRangeNote')(range.sampleCount)}</div>
+      </div>` : '';
+      if (z.zoneNum === 1) {
+        return `<div class="ctr-height-box blocked"><div class="z-lbl">${_t('ctrZoneLabel')(1)}</div><div class="ctr-height-value">${_t('ctrIndividual')}</div></div>`;
+      }
+      if (!f?.available) {
+        return `<div class="ctr-height-box blocked"><div class="z-lbl">${_t('ctrZoneLabel')(z.zoneNum)}</div><div class="ctr-height-value">${_t('ctrHeightUnknown')(z.zoneNum)}</div><div class="ctr-height-note">${_t('ctrNoElevation')}</div></div>`;
+      }
+      if (f.requiresIndividual) {
+        return `<div class="ctr-height-box blocked"><div class="z-lbl">${_t('ctrZoneLabel')(z.zoneNum)}</div><div class="ctr-height-value">${_t('ctrIndividual')}</div><div class="ctr-height-note">${escapeHtml(f.calculation)}</div>${rangeHtml}</div>`;
+      }
+      return `<div class="ctr-height-box">
+        <div class="z-lbl">${_t('ctrGeneral')} · ${_t('ctrZoneLabel')(z.zoneNum)}</div>
+        <div class="ctr-height-value">${f.maxAglM} m AGL</div>
+        <div class="z-details">
+          <div class="z-row"><span class="z-lbl">${_t('ctrMaxAgl')}</span><span class="z-val">${f.maxAglM} m AGL</span></div>
+          <div class="z-row"><span class="z-lbl">${_t('ctrMaxMsl')}</span><span class="z-val">${f.maxMslM} m MSL</span></div>
+          <div class="z-row"><span class="z-lbl">${_t('ctrGround')}</span><span class="z-val">${f.groundMslM} m MSL</span></div>
+          <div class="z-row"><span class="z-lbl">${_t('ctrAirportRef')}</span><span class="z-val">${f.airportElevationMslM} m MSL</span></div>
+          <div class="z-row"><span class="z-lbl">${_t('ctrCalculation')}</span><span class="z-val">${escapeHtml(f.calculation)}</span></div>
+        </div>
+        ${rangeHtml}
+        <div class="ctr-height-note">${_t('ctrElevationNote')}</div>
+      </div>`;
+    }
+
+    function renderZones(zones) {
+      const cnt = zones.length;
+      const $cnt = $('zones-overlay-cnt');
+      if ($cnt) {
+        $cnt.textContent = cnt;
+        $cnt.className = 'zones-overlay-cnt' + (cnt === 0 ? ' ok' : '');
+      }
+      const $hdr = $('zones-overlay-text');
+      if ($hdr) $hdr.innerHTML = cnt > 0 ? _t('zonesCount')(cnt) : _t('zonesNone');
+      const $body = $('zones-overlay-body');
+      if (!$body) return;
+      $body.innerHTML = cnt === 0 ? '' : zones.map(z => `
+        <div class="z-item">
+          <div style="display:flex;align-items:center;gap:0.45rem;margin-bottom:0.35rem;">
+            <div style="background:${z.color};width:9px;height:9px;border-radius:50%;flex-shrink:0;"></div>
+            <div class="z-name">${escapeHtml(z.name)}</div>
+          </div>
+          <div class="z-details">
+            <div class="z-row"><span class="z-lbl">${_t('lblType')}</span><span class="z-val">${escapeHtml(z.zoneNum ? _t('ctrZoneLabel')(z.zoneNum) : z.type)}</span></div>
+            <div class="z-row"><span class="z-lbl">${_t('lblLower')}</span><span class="z-val">${escapeHtml(z.lower)}</span></div>
+            <div class="z-row"><span class="z-lbl">${_t('lblUpper')}</span><span class="z-val">${escapeHtml(z.upper)}</span></div>
+            <div class="z-row"><span class="z-lbl">${_t('lblLegal')}</span><span class="z-val">
+              <a href="${encodeURI(getLegalLink(z.legal))}" target="_blank" rel="noopener" style="color:var(--accent);text-decoration:none;">${escapeHtml(z.legal)}</a>
+            </span></div>
+          </div>
+          ${ctrHeightHtml(z)}
+        </div>`).join('');
+    }
+
+    let zoneAnalysisSequence = 0;
+    async function updateZonesOverlay() { return;
+      if (AV.station?.localOnly) return;
+      if (AV.lat == null) return;
+      const seq = ++zoneAnalysisSequence;
+      const lat = AV.lat, lon = AV.lon;
+      try {
+        const [rawZones, terrainProfile] = await Promise.all([
+          fetchZones(lat, lon, 100),
+          fetchGroundElevationProfile(lat, lon, 100),
+        ]);
+        if (seq !== zoneAnalysisSequence || lat !== AV.lat || lon !== AV.lon) return;
+        AV.groundElevM = terrainProfile?.centerMslM ?? null;
+        const zones = applyCtrFlightInfo(rawZones, AV.groundElevM, terrainProfile);
+        AV.lastZones = zones;
+        renderZones(zones);
+        renderStatusOverlay(AV.lastWeather, zones);
+      } catch {
+        if (seq !== zoneAnalysisSequence) return;
+        AV.lastZones = [];
+        renderZones([]);
+        renderStatusOverlay(AV.lastWeather, []);
+      }
+    }
+
+    /* [J-DEWPOINT] Magnus-Tetens-Formel: Taupunkt aus Temp + RH */
+    function calcDewPoint(t, rh) {
+      if (rh == null || rh <= 0 || t == null) return null;
+      const a = 17.625, b = 243.04;
+      const alpha = Math.log(rh / 100) + (a * t) / (b + t);
+      return +((b * alpha) / (a - alpha)).toFixed(1);
+    }
+
+    /* [J-FETCHWEATHER] BrightSky — aktueller Wind, Böen, Niederschlag, Temperatur */
+    async function fetchWeather(lat, lon) {
+      const now = new Date();
+      // Start bei now−1h, damit die Beobachtung der laufenden Stunde enthalten ist
+      const start = new Date(now.getTime() - 3600 * 1000);
+      const end = new Date(now.getTime() + 6 * 3600 * 1000);
+      // Volle ISO-Timestamps: Datum-only ('YYYY-MM-DD') lieferte bei date === last_date
+      // NUR den 00:00-UTC-Datensatz — die App zeigte dann ganztägig Mitternachtswerte
+      const tFmt = d => encodeURIComponent(d.toISOString());
+      const url = `${BRIGHTSKY_URL}?lat=${lat}&lon=${lon}&date=${tFmt(start)}&last_date=${tFmt(end)}&units=si`;
+      // AbortController mit 6-s-Timeout: ein hängendes BrightSky (schwacher Mobilfunk) soll den
+      // Wetter-Poll nicht blockieren; ein Abbruch wird wie jeder Fehler als null behandelt →
+      // updateWeatherOverlay behält den letzten guten Datensatz.
+      const ctrl = new AbortController();
+      const to = setTimeout(() => ctrl.abort(), 6000);
+      try {
+        const r = await fetch(url, { signal: ctrl.signal });
+        if (!r.ok) return null;
+        const d = await r.json();
+        const arr = (d.weather || []).map(w => ({
+          ...w,
+          temperature: w.temperature != null ? +(w.temperature - 273.15).toFixed(2) : null,
+          dew_point: w.dew_point != null ? +(w.dew_point - 273.15).toFixed(2) : null,
+        }));
+        // Aktuellen Datensatz zur jetzigen Stunde wählen
+        const ts = now.getTime();
+        let best = arr[0] || null, bd = Infinity;
+        arr.forEach(w => {
+          const d = Math.abs(new Date(w.timestamp).getTime() - ts);
+          if (d < bd) { bd = d; best = w; }
+        });
+        return best;
+      } catch { return null; }
+      finally { clearTimeout(to); }
+    }
+
+    async function updateWeatherOverlay() { return;
+      if (AV.station?.localOnly) return;
+      if (AV.lat == null) return;
+      const w = await fetchWeather(AV.lat, AV.lon);
+      // Bei einem einzelnen fehlgeschlagenen Abruf den letzten guten Datensatz behalten,
+      // statt das Eis-/Nebel-/Wind-Overlay bis zum nächsten 10-min-Intervall zu leeren.
+      if (w) AV.lastWeather = w;
+      renderStatusOverlay(AV.lastWeather, AV.lastZones || []);
+    }
+
+    /* Geländehöhe am Pilotenstandort (MSL) — Basis für die AGL-Näherung im Alarm.
+       ADS-B/OGN liefern MSL-Höhen; ohne Abzug der Geländehöhe würde der als
+       „300 m über Grund" gemeinte Schwellwert in erhöhtem Gelände echte Tiefflieger
+       verfehlen. Bei Fehler bleibt groundElevM auf dem letzten Wert (bzw. null →
+       Fallback auf reine MSL-Prüfung). */
+    function terrainSamplePoints(lat, lon, radiusM) {
+      const points = [{ lat, lon }];
+      if (!(radiusM > 0)) return points;
+      const metresPerDegree = 111320;
+      const lonScale = Math.max(0.01, Math.cos(lat * Math.PI / 180));
+      [[radiusM / 2, 8], [radiusM, 16]].forEach(([ringRadius, count]) => {
+        for (let i = 0; i < count; i++) {
+          const bearing = 2 * Math.PI * i / count;
+          points.push({
+            lat: lat + (Math.cos(bearing) * ringRadius) / metresPerDegree,
+            lon: lon + (Math.sin(bearing) * ringRadius) / (metresPerDegree * lonScale),
+          });
+        }
+      });
+      return points;
+    }
+
+    async function fetchGroundElevationProfile(lat, lon, radiusM = 100) {
+      try {
+        const points = terrainSamplePoints(lat, lon, radiusM);
+        const latitudes = points.map(point => point.lat.toFixed(6)).join(',');
+        const longitudes = points.map(point => point.lon.toFixed(6)).join(',');
+        const r = await fetch(ELEVATION_URL + '?latitude=' + encodeURIComponent(latitudes) + '&longitude=' + encodeURIComponent(longitudes));
+        if (!r.ok) return null;
+        const d = await r.json();
+        if (!Array.isArray(d.elevation) || d.elevation.length !== points.length) return null;
+        const samples = points.map((point, index) => ({ ...point, elevationMslM: Number(d.elevation[index]) }))
+          .filter(sample => Number.isFinite(sample.elevationMslM));
+        if (samples.length !== points.length) return null;
+        return { radiusM, centerMslM: samples[0].elevationMslM, samples };
+      } catch (e) { return null; }
+    }
+
+    function dipulPointUrl(lat, lon, radiusM = 100) {
+      const language = LANG === 'de' ? 'de' : 'en';
+      const radius = Math.max(1, Math.round(Number(radiusM) || 100));
+      return `https://maptool-dipul.dfs.de/geozones/@${Number(lon).toFixed(6)},${Number(lat).toFixed(6)},${radius}r?language=${language}&zoom=14`;
+    }
+
+    // Standortbezogene Höhenanzeige im Kompaktstatus. Außerhalb einer CTR-D gilt
+    // die reguläre 120-m-Obergrenze der offenen Kategorie. Innerhalb der neuen
+    // Zonen 1–4 hat die punktgenaue CTR-Logik Vorrang; unbekannte/generische CTR-
+    // Treffer dürfen nicht fälschlich als 120 m freigegeben erscheinen.
+    function locationFlightLimit(zones) {
+      const ctrZones = (zones || []).filter(isCtrZone);
+      const detailed = ctrZones.filter(z => [1, 2, 3, 4].includes(Number(z.zoneNum)));
+      if (detailed.some(z => Number(z.zoneNum) === 1 || z.ctrFlight?.requiresIndividual)) {
+        return { value: _t('ctrIndividual'), state: 'blocked' };
+      }
+      const available = detailed
+        .filter(z => z.ctrFlight?.available && Number.isFinite(z.ctrFlight.maxAglM))
+        .sort((a, b) => a.ctrFlight.maxAglM - b.ctrFlight.maxAglM);
+      if (available.length) return { value: `${available[0].ctrFlight.maxAglM} m AGL`, state: '' };
+      if (ctrZones.length) return { value: _t('msFlightUnknown'), state: 'unknown' };
+      return { value: '120 m AGL', state: '' };
+    }
+
+    function scheduleCoordinateGeoid() {
+      if (!Number.isFinite(AV.lat) || !Number.isFinite(AV.lon) || !window.GeoCoordinates) return;
+      const key = `${AV.lat.toFixed(7)},${AV.lon.toFixed(7)}`;
+      if (AV.geoidCoordinateKey === key) return;
+      AV.geoidCoordinateKey = key;
+      AV.geoidSeparationM = null;
+      GeoCoordinates.geoidAt(AV.lat, AV.lon).then(value => {
+        if (AV.geoidCoordinateKey !== key) return;
+        AV.geoidSeparationM = value;
+        renderStatusOverlay(AV.lastWeather, AV.lastZones || []);
+      }).catch(error => console.warn('GCG2016 unavailable:', error));
+    }
+
+    function coordinateDetailsHtml(lat, lon) {
+      if (!window.GeoCoordinates) return '';
+      const c = GeoCoordinates.convert(lat, lon);
+      const de = LANG === 'de';
+      const n = value => Number(value).toLocaleString(de ? 'de-DE' : 'en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      const geoid = Number.isFinite(AV.geoidSeparationM) ? `${n(AV.geoidSeparationM)} m` : (de ? 'wird geladen…' : 'loading…');
+      const normal = Number.isFinite(AV.geoidSeparationM) && Number.isFinite(AV.gpsAltitudeM)
+        ? `${n(GeoCoordinates.normalHeight(AV.gpsAltitudeM, AV.geoidSeparationM))} m NHN`
+        : (de ? 'keine GPS-Höhe' : 'no GPS altitude');
+      const appUrl = `https://skycheck-de.netlify.app/coordinates.html?lat=${lat.toFixed(8)}&lon=${lon.toFixed(8)}`;
+      return `<details class="ms-coordinates">
+        <summary>ETRS89 / UTM ${c.utm.zoneBand}: ${n(c.utm.easting)} E · ${n(c.utm.northing)} N</summary>
+        <div class="ms-coordinate-grid">
+          <span>EPSG:${c.utm.epsg} · ${c.wgs84.latDms} · ${c.wgs84.lonDms}</span>
+          <span>${de ? 'Gauß-Krüger Näherung' : 'Gauss-Krueger approximation'} ${c.gk.zone}: ${n(c.gk.easting)} R · ${n(c.gk.northing)} H</span>
+          <span>GCG2016 ζ: ${geoid}${Number.isFinite(AV.gpsAltitudeM) ? ` · DHHN2016 H: ${normal}` : ''}</span>
+          <span class="ms-coordinate-note">${de ? 'GK ohne BeTA2007 nur zur Orientierung.' : 'GK without BeTA2007 is for orientation only.'}</span>
+          <a href="https://mis.bkg.bund.de/trefferanzeige?docuuid=983fac52-b7de-4f43-a6f5-91e007a6f963" target="_blank" rel="noopener">GCG2016 © GeoBasis-DE / BKG (2026), CC BY 4.0</a>
+          <a href="${appUrl}" target="_blank" rel="noopener">${de ? 'Koordinaten-App öffnen' : 'Open coordinate app'} ↗</a>
+        </div>
+      </details>`;
+    }
+
+    /* [J-RENDER-STATUS] Kompakt-Overlay: Zonen-Kurzlabels, Wind/Böen, Eisalarm */
+    function renderStatusOverlay(weather, zones) {
+      // --- Zonen-Vereinfachung (wie SkyCheck renderMapStatus) ---
+      const simplify = (type, name) => {
+        const t = (type || '').toLowerCase();
+        const n = (name || '');
+        if (t.includes('flughafen') || t.includes('airport') || t === 'ctr' || t === 'atz')
+          return { label: _t('msAirport'), color: '#e05252' };
+        if (t.includes('flugplatz') || t.includes('flugplaetze'))
+          return { label: _t('msAerodrome'), color: '#e07832' };
+        if (t.includes('kontrollzone') || t === 'ctr')
+          return { label: _t('msCTR'), color: '#e05252' };
+        if (t.includes('flugbeschraenkung') || t.includes('beschraenkung') || t.includes('tfr') || t.includes('prohibited'))
+          return { label: _t('msProhibited'), color: '#cc2244' };
+        if (t.includes('temporaere') || t.includes('teb'))
+          return { label: _t('msTempRestr'), color: '#dd6600' };
+        if (t.includes('bundesautobahn') || t.includes('autobahn')) {
+          const m = n.match(/(?:BAB\s*|A\s*)(\d+)/i) || n.match(/(\d+)/);
+          return { label: _t('msHighway') + (m ? ' A' + m[1] : ''), color: '#4488cc' };
+        }
+        if (t.includes('bundesstrasse') || t.includes('bundesstraße')) {
+          const m = n.match(/(?:B\s*|B)(\d+)/i) || n.match(/(\d+)/);
+          return { label: _t('msFedRoad') + (m ? ' B' + m[1] : ''), color: '#5599aa' };
+        }
+        if (t.includes('binnenwasser') || t.includes('seewasser') || t.includes('schifffahrt')) {
+          const known = ['Rhein', 'Elbe', 'Donau', 'Main', 'Mosel', 'Oder', 'Spree', 'Isar', 'Weser', 'Neckar', 'Saar', 'Havel'];
+          const found = known.find(r => n.toLowerCase().includes(r.toLowerCase()));
+          return { label: _t('msWaterway') + (found ? ' ' + found : ''), color: '#3399bb' };
+        }
+        if (t.includes('nationalpark') || t.includes('naturschutz') || t.includes('ffh') || t.includes('vogelschutz'))
+          return { label: _t('msNature'), color: '#44aa66' };
+        if (t.includes('wohngrundstuck') || t.includes('wohngrundstueck') || t.includes('wohn'))
+          return { label: _t('msResidential'), color: '#8866cc' };
+        if (t.includes('militar') || t.includes('militär'))
+          return { label: _t('msMilitary'), color: '#aa4455' };
+        if (t.includes('industrie') || t.includes('kraftwerk') || t.includes('umspann'))
+          return { label: _t('msIndustry'), color: '#887733' };
+        if (t.includes('krankenhaus') || t.includes('hospital'))
+          return { label: _t('msHospital'), color: '#ff6688' };
+        return { label: name.length > 28 ? name.slice(0, 26) + '…' : name, color: '#6688aa' };
+      };
+
+      // Zonenliste eindeutig
+      const seen = new Set();
+      const items = [];
+      (zones || []).forEach(z => {
+        const fallback = simplify(z.type, z.name);
+        const label = z.zoneNum
+          ? `${_t('ctrZoneLabel')(z.zoneNum)}${z.ctrFlight?.available && !z.ctrFlight.requiresIndividual ? ` · max. ${z.ctrFlight.maxAglM} m AGL` : ''}`
+          : fallback.label;
+        const color = z.zoneNum ? '#f59e0b' : fallback.color;
+        if (!seen.has(label)) { seen.add(label); items.push({ label, color }); }
+      });
+
+      const $z = $('ms-zones');
+      if ($z) {
+        if (!items.length) {
+          $z.innerHTML = `<div class="ms-zone-item go">${_t('msNoRestr')}</div>`;
+        } else {
+          $z.innerHTML = items.map(it =>
+            `<div class="ms-zone-item"><span class="ms-zone-dot" style="background:${it.color}"></span><span>${escapeHtml(it.label)}</span></div>`
+          ).join('');
+        }
+      }
+
+      // Wind / Böen
+      const $w = $('ms-wind');
+      if ($w) {
+        if (weather) {
+          const spd = (weather.wind_speed ?? 0);
+          const gust = (weather.wind_gust_speed ?? 0);
+          const dir = (weather.wind_direction ?? 0);
+          const rot = (dir + 180) % 360;
+          const wc = spd > 10 ? 'ms-c-nogo' : spd > 7 ? 'ms-c-warn' : '';
+          const gc = gust > 10 ? 'ms-c-nogo' : gust > 7 ? 'ms-c-warn' : '';
+          $w.innerHTML = `<span class="ms-arrow" style="transform:rotate(${rot}deg);display:inline-block">↑</span>`
+            + `<span class="${wc}">${spd.toFixed(1)} m/s</span>`
+            + `<span>&nbsp;${_t('msGusts')}&nbsp;</span>`
+            + `<span class="${gc}">${gust.toFixed(0)} m/s</span>`;
+        } else {
+          $w.innerHTML = '';
+        }
+      }
+
+      // Vereisungs- und Nebelgefahr in 50 m Höhe (Magnus-Tetens + Lapse-Rate)
+      const $icing = $('ms-icing');
+      if ($icing) {
+        if (weather && weather.temperature != null) {
+          const ALT = 50;                                  // Bezugshöhe in m
+          const T_LAPSE = 0.0065;                          // Standardatmosphäre °C/m
+          const TD_LAPSE = 0.002;                          // Taupunkt-Lapse °C/m
+          const tSurf = weather.temperature;
+          let tdSurf = weather.dew_point;
+          if (tdSurf == null && weather.relative_humidity != null) {
+            tdSurf = calcDewPoint(tSurf, weather.relative_humidity);
+          }
+          if (tdSurf != null) {
+            const t50 = +(tSurf - T_LAPSE * ALT).toFixed(1);
+            const td50 = +(tdSurf - TD_LAPSE * ALT).toFixed(1);
+            const spread = +(t50 - td50).toFixed(1);
+            let label, cls, icon;
+            if (t50 >= -20 && t50 <= 0 && spread < 1) {
+              // Unterkühlte Wassertröpfchen sind luftfahrtüblich bis etwa −20 °C vereisungsrelevant.
+              label = _t('dpCrit'); cls = 'crit'; icon = '🧊';
+            } else if (t50 < 3 && spread < 2) {
+              label = _t('dpFog'); cls = 'warn'; icon = '🌫';
+            } else {
+              label = _t('dpClear'); cls = 'ok'; icon = '✓';
+            }
+            $icing.innerHTML =
+              `<div class="ms-icing-line">${icon}&nbsp;<span class="${cls}">${_t('lblIcing50')}: ${label}</span></div>`
+              + `<div class="ms-icing-data">T ${t50.toFixed(1)}° · Td ${td50.toFixed(1)}° · Δ ${spread.toFixed(1)}°C</div>`;
+          } else {
+            $icing.innerHTML = '';
+          }
+        } else {
+          $icing.innerHTML = '';
+        }
+      }
+
+      // Eisalarm: Niederschlag > 0 bei Temperatur ≤ 0
+      const $i = $('ms-ice');
+      if ($i) {
+        const rain = weather?.precipitation ?? 0;
+        const temp = weather?.temperature ?? 99;
+        if (rain > 0 && temp <= 0) {
+          $i.classList.remove('hidden');
+          $i.innerHTML = `🧊 ${_t('iceAlertShort')(rain.toFixed(2), temp.toFixed(1))}`;
+        } else {
+          $i.classList.add('hidden');
+          $i.innerHTML = '';
+        }
+      }
+
+      // Nebelalarm: Sicht < 1 km (WMO/DWD-Definition), dichter Dunst < 4 km mit Spread < 1 °C,
+      // oder BrightSky-Condition "fog". Spread aus Temperatur und Taupunkt (ggf. via Magnus-Tetens).
+      const $f = $('ms-fog');
+      if ($f) {
+        let trigger = false, html = '';
+        if (weather) {
+          const vis = weather.visibility;            // Meter
+          const cond = (weather.condition || '').toLowerCase();
+          const t = weather.temperature;
+          let td = weather.dew_point;
+          if (td == null && t != null && weather.relative_humidity != null) {
+            td = calcDewPoint(t, weather.relative_humidity);
+          }
+          const spread = (t != null && td != null) ? +(t - td).toFixed(1) : null;
+
+          if (cond === 'fog' || (vis != null && vis < 1000)) {
+            // Echter Nebel: Sicht unter 1 km
+            trigger = true;
+            const visShown = (vis != null) ? vis : 500;
+            html = `🌫 ${_t('fogAlertShort')(visShown)}`;
+            if (spread != null) {
+              html += `<span class="ms-fog-data">Δ ${spread.toFixed(1)} °C</span>`;
+            }
+          } else if (vis != null && vis < 4000 && spread != null && spread < 1) {
+            // Dichter Dunst mit hoher Sättigung
+            trigger = true;
+            html = `🌫 ${_t('fogAlertHaze')(vis, spread)}`;
+          } else if (spread != null && spread < 0.5 && (weather.wind_speed ?? 0) < 2 && (t ?? 99) < 15) {
+            // Nebelbildungs-Bedingungen ohne Sichtwert (z. B. Strahlungsnebel)
+            trigger = true;
+            html = `🌫 ${_t('fogAlertSpread')(spread)}`;
+          }
+        }
+        if (trigger) {
+          $f.classList.remove('hidden');
+          $f.innerHTML = html;
+        } else {
+          $f.classList.add('hidden');
+          $f.innerHTML = '';
+        }
+      }
+
+      const $loc = $('ms-location');
+      if ($loc && Number.isFinite(AV.lat) && Number.isFinite(AV.lon)) {
+        scheduleCoordinateGeoid();
+        const elevation = Number.isFinite(AV.groundElevM)
+          ? `≈ ${Math.round(AV.groundElevM)} m MSL`
+          : '—';
+        const flightLimit = locationFlightLimit(zones);
+        $loc.innerHTML = `<div>${_t('msGroundMsl')}: ${elevation}</div>`
+          + `<div class="ms-flight-limit ${flightLimit.state}">${_t('msMaxFlight')}: <strong>${flightLimit.value}</strong></div>`
+          + coordinateDetailsHtml(AV.lat, AV.lon)
+          + `<a href="${dipulPointUrl(AV.lat, AV.lon)}" target="_blank" rel="noopener">${_t('msOpenDipul')} ↗</a>`;
+      }
+    }
+
+    /* [J-ICON] Aircraft-SVG — Differenzierung nach ADS-B-Emitter-Kategorie (DO-260B 2.2.3.2.5.2)
+       Mapping: A7 → Helikopter, B1 → Segelflieger, B2 → Luftschiff, B3 → Fallschirm,
+       B4 → Gleitschirm/Drachen, B6 → Drohne, sonst → Flächenflugzeug */
+    function _kindFromCat(cat) {
+      cat = (cat || '').toUpperCase();
+      if (cat === 'A7') return 'helo';
+      if (cat === 'B1') return 'glider';
+      if (cat === 'B2') return 'airship';
+      if (cat === 'B3') return 'parachute';
+      if (cat === 'B4') return 'paraglider';
+      if (cat === 'B6') return 'drone';
+      return 'plane';
+    }
+    function _acSvg(hdg, col, kind, sz) {
+      sz = sz || 26;
+      // Fallschirm rotiert nicht — Heading ist ohne Aussage
+      const rot = (kind === 'parachute') ? 0 : (hdg || 0);
+      const open = '<svg xmlns="http://www.w3.org/2000/svg" width="' + sz + '" height="' + sz + '" viewBox="-12 -12 24 24" style="transform:rotate(' + rot + 'deg);display:block">';
+      const close = '</svg>';
+      const stroke = ' stroke="rgba(0,0,0,0.45)" stroke-width="0.5"';
+      if (kind === 'helo') {
+        return open
+          + '<circle cx="0" cy="0" r="9.5" fill="none" stroke="' + col + '" stroke-width="0.7" stroke-dasharray="3,2.5" opacity="0.4"/>'
+          + '<line x1="-6.7" y1="-6.7" x2="6.7" y2="6.7" stroke="' + col + '" stroke-width="1.2" stroke-linecap="round"/>'
+          + '<line x1="-6.7" y1="6.7" x2="6.7" y2="-6.7" stroke="' + col + '" stroke-width="1.2" stroke-linecap="round"/>'
+          + '<ellipse cx="0" cy="0.5" rx="2.8" ry="5.5" fill="' + col + '"' + stroke + '/>'
+          + close;
+      }
+      if (kind === 'glider') {
+        // Schlanker Rumpf, lange dünne Flügel, T-Leitwerk
+        return open
+          + '<rect x="-11" y="-0.6" width="22" height="1.2" fill="' + col + '"/>'
+          + '<polygon points="-1,-9 1,-9 1.4,7.5 -1.4,7.5" fill="' + col + '"' + stroke + '/>'
+          + '<rect x="-3.6" y="7.6" width="7.2" height="1.2" fill="' + col + '"/>'
+          + close;
+      }
+      if (kind === 'airship') {
+        // Zeppelin: gestreckte Ellipse mit Heckflossen am hinteren Ende (links bei rot=0)
+        return open
+          + '<ellipse cx="0" cy="0" rx="10.5" ry="3.5" fill="' + col + '"' + stroke + '/>'
+          + '<polygon points="-10.5,0 -7.5,-4 -7.5,4" fill="rgba(0,0,0,0.4)"/>'
+          + '<line x1="3" y1="0" x2="9.5" y2="0" stroke="rgba(0,0,0,0.35)" stroke-width="0.6"/>'
+          + close;
+      }
+      if (kind === 'parachute') {
+        // Halbkuppel oben mit Wellenkante, Leinen und Person darunter
+        return open
+          + '<path d="M -8.5,-1 A 8.5 8.5 0 0 1 8.5 -1 L 7,0 L 5.5,-1.2 L 3.5,0 L 1.8,-1.2 L 0,0 L -1.8,-1.2 L -3.5,0 L -5.5,-1.2 L -7,0 Z" fill="' + col + '"' + stroke + '/>'
+          + '<line x1="-7" y1="0" x2="0" y2="7" stroke="' + col + '" stroke-width="0.7" opacity="0.65"/>'
+          + '<line x1="7" y1="0" x2="0" y2="7" stroke="' + col + '" stroke-width="0.7" opacity="0.65"/>'
+          + '<circle cx="0" cy="8" r="1.7" fill="' + col + '"' + stroke + '/>'
+          + close;
+      }
+      if (kind === 'paraglider') {
+        // Bogenflügel oben, Leinen, Person darunter
+        return open
+          + '<path d="M -10,2 Q 0 -8 10 2" fill="none" stroke="' + col + '" stroke-width="2.6" stroke-linecap="round"/>'
+          + '<line x1="-7" y1="2" x2="0" y2="8" stroke="' + col + '" stroke-width="0.6" opacity="0.6"/>'
+          + '<line x1="7" y1="2" x2="0" y2="8" stroke="' + col + '" stroke-width="0.6" opacity="0.6"/>'
+          + '<circle cx="0" cy="9" r="1.6" fill="' + col + '"' + stroke + '/>'
+          + close;
+      }
+      if (kind === 'drone') {
+        // Quadrocopter: X-Arme mit Rotor-Ringen an den Enden, Korpus in der Mitte
+        return open
+          + '<line x1="-6.5" y1="-6.5" x2="6.5" y2="6.5" stroke="' + col + '" stroke-width="1.4"/>'
+          + '<line x1="-6.5" y1="6.5" x2="6.5" y2="-6.5" stroke="' + col + '" stroke-width="1.4"/>'
+          + '<circle cx="-7" cy="-7" r="3" fill="none" stroke="' + col + '" stroke-width="1.2"/>'
+          + '<circle cx="7" cy="-7" r="3" fill="none" stroke="' + col + '" stroke-width="1.2"/>'
+          + '<circle cx="-7" cy="7" r="3" fill="none" stroke="' + col + '" stroke-width="1.2"/>'
+          + '<circle cx="7" cy="7" r="3" fill="none" stroke="' + col + '" stroke-width="1.2"/>'
+          + '<rect x="-2.6" y="-2.6" width="5.2" height="5.2" rx="0.8" fill="' + col + '"' + stroke + '/>'
+          + close;
+      }
+      // Default: Flächenflugzeug
+      return open
+        + '<polygon points="0,-10 2,-6 2,-1 9,3 9,4.5 2,2 1.5,7 4.5,9 4.5,10.5 0,8.5 -4.5,10.5 -4.5,9 -1.5,7 -2,2 -9,4.5 -9,3 -2,-1 -2,-6" fill="' + col + '"' + stroke + ' stroke-linejoin="round"/>'
+        + close;
+    }
+
+    /* [J-ALT] Höhen-Helfer. alt_baro (ADS-B, barometrische Druckhöhe), alt_geom und die
+       OGN-Höhe sind MSL-bezogen. Für die Tiefflieger-Entscheidung zählt die Höhe über dem
+       Pilotenstandort (näherungsweise AGL = MSL − Geländehöhe). alt_baro === 'ground' und
+       fehlende Höhe ergeben null → kein Tiefflieger-Alarm (verhindert Bodenverkehr- und
+       Unbekannt-Höhe-Fehlalarme). Näherung: barometrische Druckhöhe weicht bei QNH ≠ 1013 hPa
+       etwas von der wahren Höhe ab; der Geländeterm (in Bergen kilometerhoch) dominiert dennoch. */
+    function altMslFt(a) {
+      if (a.alt_baro === 'ground') return null;
+      if (a.alt_baro != null) return +a.alt_baro;
+      if (a.alt_geom != null) return +a.alt_geom;   // Fallback geometrische Höhe
+      return null;
+    }
+    function altAglFt(a) {
+      if (AV.station && (a.rid || a.conflict || a.stale || a.test || !Number.isFinite(AV.groundElevM))) return null;
+      const msl = altMslFt(a);
+      if (msl == null) return null;
+      const groundFt = (AV.groundElevM != null) ? AV.groundElevM * 3.28084 : 0;
+      return msl - groundFt;
+    }
+    function altAglM(a) {                              // gerundete AGL-Meter für die Anzeige, ≥ 0
+      const ft = altAglFt(a);
+      return ft == null ? null : Math.max(0, Math.round(ft * 0.3048));
+    }
+
+    /* [J-DIST] Haversine-Distanz in km */
+    function avDist(la1, lo1, la2, lo2) {
+      const R = 6371, dL = (la2 - la1) * Math.PI / 180, dO = (lo2 - lo1) * Math.PI / 180;
+      const a = Math.sin(dL / 2) ** 2 + Math.cos(la1 * Math.PI / 180) * Math.cos(la2 * Math.PI / 180) * Math.sin(dO / 2) ** 2;
+      return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    /* [J-MAP-INIT] Karte aufbauen */
+    function avInitMap() {
+      const s0 = AV.STYLES[AV.styleIdx];
+      AV.map = L.map('alarm-map', { center: [AV.lat, AV.lon], zoom: 11, zoomSnap: 0.1, zoomControl: true, doubleClickZoom: false });
+      if (!AV.station?.localOnly) AV.tileL = L.tileLayer(s0.u, { attribution: s0.a, subdomains: s0.s || 'abc', maxZoom: 19, className: s0.dark ? 'tiles-dark' : '' }).addTo(AV.map);
+      if (!AV.station?.localOnly) AV.dipulL = L.tileLayer.wms(DIPUL_WMS_URL, {
+        layers: getActiveDipulLayers(), format: 'image/png', transparent: true, opacity: 0.55, version: '1.3.0',
+        attribution: DIPUL_ATTRIBUTION,
+      });
+      // DWD-Regenradar (zuschaltbar, Standard AUS) — erst beim Toggle per addLayer eingeblendet.
+      AV.radarL = L.tileLayer.wms(DWD_WMS_URL, {
+        layers: DWD_RADAR_LAYER, format: 'image/png', transparent: true, opacity: 0.6, version: '1.3.0',
+        maxZoom: 19, attribution: DWD_ATTRIBUTION,
+      });
+      if (AV.radarOn) { AV.map.addLayer(AV.radarL); AV.radarL.bringToBack(); AV.tileL.bringToBack(); }
+      AV.acLayer = L.layerGroup().addTo(AV.map);
+      AV.trailLayer = L.layerGroup().addTo(AV.map);
+      AV.trails = {};
+      AV.radiusCirc = L.circle([AV.lat, AV.lon], {
+        radius: AV.RADIUS_KM * 1000, color: '#ff4444', fill: false, weight: 1.5, dashArray: '6 4'
+      }).addTo(AV.map);
+      AV.scanCirc = L.circle([AV.lat, AV.lon], {
+        radius: AV.SCAN_KM * 1000, color: '#f5c542', fill: false, weight: 1.2, dashArray: '8 6', opacity: 0.5
+      }).addTo(AV.map);
+      AV.posMarker = L.circleMarker([AV.lat, AV.lon], {
+        radius: 5, color: '#00b4d8', fillColor: '#00b4d8', fillOpacity: 0.9, weight: 2
+      }).addTo(AV.map);
+      AV.map.on('dblclick', e => {
+        AV.stopGps(false);
+        AV.lat = Math.max(-85,Math.min(85,e.latlng.lat)); AV.lon = e.latlng.wrap().lng; AV.station.begin();
+        AV.groundElevM = null;
+        AV.gpsAltitudeM = AV.gpsAltitudeAccuracyM = null;
+        $('av-loc').textContent = AV.lat.toFixed(5) + ', ' + AV.lon.toFixed(5);
+        AV.radiusCirc.setLatLng([AV.lat, AV.lon]);
+        AV.scanCirc.setLatLng([AV.lat, AV.lon]);
+        if (AV.posMarker) AV.posMarker.setLatLng([AV.lat, AV.lon]);
+        updateZonesOverlay();
+        updateWeatherOverlay();
+        avPollNow(true);
+      });
+    }
+
+    function setMapStyle(index) {
+      AV.styleIdx = ((index % AV.STYLES.length) + AV.STYLES.length) % AV.STYLES.length;
+      const style = AV.STYLES[AV.styleIdx];
+      if (AV.map && AV.tileL) {
+        AV.map.removeLayer(AV.tileL);
+        AV.tileL = L.tileLayer(style.u, {
+          attribution: style.a,
+          subdomains: style.s || 'abc',
+          maxZoom: 19,
+          className: style.dark ? 'tiles-dark' : '',
+        }).addTo(AV.map);
+        AV.tileL.bringToBack();
+      }
+      const button = $('av-style');
+      if (button) button.title = style.n;
+    }
+
+    function setInterfaceTheme(light, persist = true) {
+      AV.lightMode = Boolean(light);
+      $('app-view').classList.toggle('av-light', AV.lightMode);
+      $('info-modal').classList.toggle('av-light', AV.lightMode);
+      $('av-theme').textContent = AV.lightMode ? '🌙' : '☀';
+      $('av-theme').classList.toggle('on', AV.lightMode);
+      // Theme und Basiskarte bilden ein gemeinsames Tages-/Nachtprofil. Der
+      // separate Kartenstil-Schalter kann danach weiterhin manuell überschreiben.
+      setMapStyle(AV.lightMode ? 1 : 0); // OSM (hell) : invertiertes OSM (dunkel)
+      if (persist) {
+        try {
+          localStorage.setItem(THEME_STORAGE_KEY, AV.lightMode ? 'light' : 'dark');
+        } catch (_) { /* Theme gilt bei gesperrtem Storage nur für diese Sitzung. */ }
+      }
+    }
+
+    function restoreInterfaceTheme() {
+      const requestedTheme = new URLSearchParams(window.location.search).get('theme');
+      if (requestedTheme === 'light' || requestedTheme === 'dark') {
+        setInterfaceTheme(requestedTheme === 'light');
+        return;
+      }
+      let storedTheme = null;
+      try { storedTheme = localStorage.getItem(THEME_STORAGE_KEY); } catch (_) { }
+      setInterfaceTheme(storedTheme === 'light', false);
+    }
+
+    // Self-scheduling-Poll: nach jedem Lauf wird der nächste per setTimeout geplant.
+    // Das erlaubt exponentielles Backoff bei Netzverlust (kein Dauerfeuer im Funkloch).
+    function avStartPoll() { AV.station?.begin(); avPoll(); }
+    /* Reine Zeitplanung. Erfolg: Takt relativ zum START des Polls (Dauer des Polls wird abgezogen,
+       mindestens 500 ms Pause). Kein Erfolg: exponentielles Backoff (max 30 s). */
+    function avPollDelay(anyOk, prevStreak, pollMs, elapsedMs) {
+      if (anyOk) return { streak: 0, delay: Math.max(500, pollMs - Math.max(0, elapsedMs || 0)) };
+      const streak = Math.min((prevStreak || 0) + 1, 5);
+      return { streak, delay: Math.min(pollMs * Math.pow(2, streak), 30000) };
+    }
+    function avScheduleNextPoll(anyOk, startedAt) {
+      const r = avPollDelay(anyOk, AV.pollFailStreak, AV.POLL_MS, Date.now() - (startedAt || Date.now()));
+      AV.pollFailStreak = r.streak;
+      let delay = r.delay;
+      // Position wurde während des Polls geändert: zügig neu abfragen statt volle Pause abzuwarten.
+      if (AV._repoll) { AV._repoll = false; delay = Math.min(delay, 250); }
+      clearTimeout(AV._pollTimer);
+      AV._pollTimer = setTimeout(avPoll, delay);
+    }
+    /* Sofortiger Poll (Rückkehr aus dem Hintergrund, Positionswechsel). Der In-Flight-Guard bleibt
+       erhalten; bei Positionswechsel während eines laufenden Polls wird danach zügig nachgezogen. */
+    function avPollNow(positionChanged) {
+      if (AV.lat == null) return;
+      if (AV._polling) { if (positionChanged) AV._repoll = true; return; }
+      clearTimeout(AV._pollTimer);
+      avPoll();
+    }
+
+    /* [J-HEALTH] Pro-Quellen-Zustand (ADS-B und OGN getrennt). Reine Funktion, ohne DOM-Zugriff.
+       Eine Quelle gilt als "fehlend" nach 2 Fehlpolls in Folge. "connecting" bleibt, bis eine Quelle
+       geantwortet hat oder beide zweimal ausgefallen sind. mode: connecting | ok | adsb_missing | ogn_missing | none */
+    function avNextHealth(prev, adsbOk, ognOk) {
+      const p = prev || { adsbFails: 0, ognFails: 0, started: false, mode: 'connecting' };
+      const h = {
+        adsbFails: adsbOk ? 0 : Math.min(p.adsbFails + 1, 99),
+        ognFails: ognOk ? 0 : Math.min(p.ognFails + 1, 99),
+        started: p.started || !!adsbOk || !!ognOk,
+      };
+      const adsbMissing = h.adsbFails >= 2;
+      const ognMissing = h.ognFails >= 2;
+      if (adsbMissing && ognMissing) h.mode = 'none';
+      else if (!h.started) h.mode = 'connecting';
+      else if (adsbMissing) h.mode = 'adsb_missing';
+      else if (ognMissing) h.mode = 'ogn_missing';
+      else h.mode = 'ok';
+      // changedTo: nur bei Übergang in einen Warnzustand (einmalig, keine Wiederholung, nichts bei Erholung).
+      // 'none' immer; adsb_missing/ogn_missing nur aus ok/connecting (Teilerholung aus 'none' bleibt still).
+      h.changedTo = null;
+      if (h.mode !== p.mode) {
+        if (h.mode === 'none') h.changedTo = 'none';
+        else if ((h.mode === 'adsb_missing' || h.mode === 'ogn_missing') && (p.mode === 'ok' || p.mode === 'connecting')) h.changedTo = h.mode;
+      }
+      return h;
+    }
+
+    /* Akustisches/haptisches Signal beim Übergang in einen Warnzustand. 'none' = Datenverlust (anderes
+       Klangbild als der Annäherungsalarm: tiefe Rechteck-Töne, absteigend) + Vibration; sonst ein einzelner
+       leiser Hinweiston. Es gibt in SkyAlarm keine Stumm-Einstellung; der Audio-Kontext ist derselbe wie beim Alarm. */
+    function avWarnSignal(kind) { return;
+      if (!kind) return;
+      try {
+        const ctx = _avCtx();
+        const tones = kind === 'none'
+          ? [[330, 0, 'square', 0.18], [247, 0.3, 'square', 0.18], [330, 0.6, 'square', 0.18], [247, 0.9, 'square', 0.18]]
+          : [[523, 0, 'triangle', 0.08]];
+        tones.forEach(([freq, t, type, vol]) => {
+          const o = ctx.createOscillator(), g = ctx.createGain();
+          o.type = type; o.frequency.value = freq;
+          o.connect(g); g.connect(ctx.destination);
+          g.gain.setValueAtTime(vol, ctx.currentTime + t);
+          g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + t + (kind === 'none' ? 0.25 : 0.2));
+          o.start(ctx.currentTime + t);
+          o.stop(ctx.currentTime + t + 0.3);
+          AV.playing ??= new Set();
+          AV.playing.add(o);
+          o.onended=()=>AV.playing.delete(o);
+        });
+      } catch (e) { }
+      if (kind === 'none' && navigator.vibrate) navigator.vibrate([500, 150, 500, 150, 500]);
+    }
+
+    /* Kopfzeilen-Chip und Warnleiste gemäß Quellenzustand. Ein aktiver Alarm behält den Chip
+       (rot, blinkend) und das Alarm-Banner; die Warnleiste steht in jedem Fall UNTER dem Banner. */
+    function avRenderStatus() {
+      if (AV.station) return AV.station.status();
+      const mode = (AV.health && AV.health.mode) || 'connecting';
+      const stat = $('av-stat'), warn = $('av-feedwarn');
+      if (!stat || !warn) return;
+      if (AV.alarmOn) {
+        stat.className = 'av-stat alarm';
+        stat.textContent = _t('statAlarm')(AV.alarmCount || 1);
+      } else if (mode === 'connecting') { stat.className = 'av-stat connecting'; stat.textContent = _t('statConnecting'); }
+      else if (mode === 'adsb_missing') { stat.className = 'av-stat degraded'; stat.textContent = _t('statOnlyOgn'); }
+      else if (mode === 'ogn_missing') { stat.className = 'av-stat degraded'; stat.textContent = _t('statOnlyAdsb'); }
+      else if (mode === 'none') { stat.className = 'av-stat degraded'; stat.textContent = _t('statNoData'); }
+      else { stat.className = 'av-stat watch'; stat.textContent = _t('statWatch'); }
+      const msg = mode === 'adsb_missing' ? 'warnNoAdsb' : mode === 'ogn_missing' ? 'warnNoOgn' : mode === 'none' ? 'warnNoData' : '';
+      if (msg) {
+        warn.className = 'av-feedwarn show' + (mode === 'none' ? ' none' : mode === 'ogn_missing' ? ' minor' : '');
+        warn.textContent = _t(msg);
+      } else { warn.className = 'av-feedwarn'; warn.textContent = ''; }
+      avLayoutBars();
+    }
+
+    /* Das Status-Overlay (rechts oben) sitzt sonst auf dem Alarm-Banner bzw. der Warnleiste:
+       unterhalb der sichtbaren Meldeleiste neu ausrichten. */
+    function avLayoutBars() {
+      const bars = $('av-bars'), stack = document.querySelector('.tl-stack'), top = $('av-topbar');
+      if (!bars || !stack || !top) return;
+      const topH = top.offsetHeight;
+      bars.style.top = topH + 'px';
+      const h = bars.offsetHeight;
+      stack.style.top = h > 0 ? (topH + h + 8) + 'px' : '';
+      stack.style.maxHeight = h > 0 ? 'calc(100vh - ' + (290 + h) + 'px)' : '';
+    }
+    window.addEventListener('resize', () => avLayoutBars());
+
+    /* Ohne Luftverkehrsdaten: keine veralteten Positionen zeigen, Alarm samt Beep beenden. */
+    function avClearTraffic() {
+      if (AV.beepInterval) { clearInterval(AV.beepInterval); AV.beepInterval = null; }
+      AV.alarmOn = false; AV.alarmMissCount = 0; AV.alarmCount = 0;
+      $('av-banner').className = 'av-banner';
+      $('app-view').classList.remove('av-alarming');
+      AV.trails = {};
+      AV.lastPlanes = [];
+      avUpdateMarkers([]);
+      avUpdateLowAlt([]);
+    }
+
+    async function avPoll() {
+      if (AV.station?.localOnly) return;
+      // In-Flight-Guard: bei langsamem Feed dürfen sich Polls nicht überlappen, sonst
+      // überschreiben verspätete (out-of-order) Antworten neuere Daten und Trails doppeln sich.
+      if (AV._polling) return;
+      AV._polling = true;
+      // AbortController mit Timeout: hängende Requests auf schwachem Mobilfunk sonst
+      // akkumulieren bis zum Verbindungslimit.
+      const ctrl = new AbortController();
+      const to = setTimeout(() => ctrl.abort(), 8000);   // > 6,5 s Zeitbudget des ADS-B-Proxys (Fallback adsb.fi)
+      const t0 = Date.now();
+      const lat0 = +AV.lat.toFixed(2), lon0 = +AV.lon.toFixed(2);   // Position bei Pollstart; bei Wechsel wird das Ergebnis verworfen
+      let adsbOk = false, ognOk = false;   // Quelle hat eine gültige Antwort ({ ac: [...] }) geliefert?
+      try {
+        // ADS-B (Same-Origin-Proxy auf adsb.lol/adsb.fi, 10 NM Radius) und OGN-Proxy parallel abrufen.
+        // Fehler an einer Quelle beeinträchtigen die andere nicht.
+        const km = AV.SCAN_KM.toFixed(1);
+        // Als Ausfall zählen: Netzfehler/Timeout, Nicht-2xx und Antworten ohne ac-Liste.
+        const adsbP = fetch(ADSB_URL + '?lat=' + lat0 + '&lon=' + lon0 + '&dist=11', { signal: ctrl.signal })
+          .then(r => { if (!r.ok) throw new Error('http'); return r.json(); })
+          .then(d => { if (!d || !Array.isArray(d.ac)) throw new Error('shape'); if (!Number.isFinite(d.now) || Math.abs(Date.now() - (d.now < 1e11 ? d.now * 1000 : d.now)) > 15000) throw new Error('stale'); adsbOk = true; AV.provider = d.source; return d.ac.map(a => ({ ...a, source: a.source || 'ads-b', observedAtMs: Number.isFinite(a.seen_pos) && Number.isFinite(d.now) ? (d.now < 1e11 ? d.now * 1000 : d.now) - a.seen_pos * 1000 : null })); })
+          .catch(() => []);
+        const ognP = Promise.resolve([]);
+        const [adsb, ogn] = await Promise.all([adsbP, ognP]);
+        if (avDist(AV.lat,AV.lon,lat0,lon0)>1.5) { AV._repoll = true; return; }   // Position gewechselt: Ergebnis veraltet
+        AV.health = avNextHealth(AV.health, adsbOk, ognOk);
+        if (!AV.station && AV.health.mode === 'none') {      // keine Quelle erreichbar: Karte leeren, Alarm beenden
+          avClearTraffic();
+          avWarnSignal(AV.health.changedTo);
+          return;
+        }
+        if (!AV.station || AV.health.mode !== 'none') avWarnSignal(AV.health.changedTo);   // leiser Hinweiston beim Übergang in "nur OGN"/"nur ADS-B"
+        // Deduplizierung über ICAO-Hex: ADS-B hat Vorrang, OGN ergänzt nur fehlende Targets
+        const merged = new Map();
+        adsb.forEach(a => { if (a.hex) merged.set(a.hex.toLowerCase(), a); });
+        ogn.forEach(a => {
+          const key = (a.hex || '').toLowerCase();
+          if (!key) return;
+          if (merged.has(key)) {
+            // Beide Feeds kennen das Target — markieren, ADS-B-Datensatz behalten
+            merged.get(key).dual_source = true;
+          } else {
+            merged.set(key, a);
+          }
+        });
+        const planes = Array.from(merged.values());
+        if (AV.station) { AV.feedOK = adsbOk; AV.station.cloud(planes); return; }
+        AV.lastPlanes = planes;
+        try { avUpdateMarkers(planes); } catch (e) { console.error('avUpdateMarkers', e); }   // darf die Annäherungsprüfung nie überspringen
+        avCheckProx(planes);
+      } finally {
+        clearTimeout(to);
+        AV._polling = false;
+        // Zuerst planen: ein Fehler beim Rendern darf die Poll-Schleife nicht beenden.
+        // Backoff nur, wenn KEINE Quelle erreichbar war; eine einzelne fehlende Quelle bremst das Polling nicht.
+        avScheduleNextPoll(adsbOk || ognOk, t0);
+        try { avRenderStatus(); } catch (e) { console.error('avRenderStatus', e); }
+      }
+    }
+
+    function avUpdateMarkers(planes) {
+      // Während clearLayers() feuert Leaflet ein synchrones `popupclose`-Event auf dem
+      // gerade zerstörten Marker; ohne Flag würde der Handler `AV.openPopupHex` zurücksetzen
+      // und die Persistenzlogik unterlaufen, weil der neu erzeugte Marker dann keinen
+      // gespeicherten Hex mehr findet, an dem er das Popup wieder öffnen könnte.
+      AV._cleaningUp = true;
+      AV.acLayer.clearLayers();
+      AV.trailLayer.clearLayers();
+      AV._cleaningUp = false;
+      const now = Date.now();
+      const cutoff = now - AV.TRAIL_SEC * 1000;
+      const seen = {};
+      planes.forEach(a => {
+        if (!Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return;
+        const hex = a.hex || '';
+        seen[hex] = true;
+        const dist = avDist(AV.lat, AV.lon, a.lat, a.lon);
+        const aglFt = altAglFt(a);
+        const isLow = aglFt != null && aglFt < AV.ALT_LIMIT_FT;
+        // Farbpalette mit hoher Sättigung — auch im Dark-Mode klar lesbar.
+        // OGN-Targets erhalten einen gedeckten Cyan-Ton (#0891b2), um sie visuell
+        // vom ADS-B-Verkehr abzugrenzen. Alarm-Rot bleibt quellunabhängig identisch.
+        const isOgn = (a.source === 'ogn');
+        const clr = a.stale ? '#89949f' : (AV.alarmOn && a.rid && a.key==='rid:demo0001') ? '#ff4f45' : a.rid ? '#35ffcd' : a.alt_baro==='ground' ? '#e2e8f0' : (isLow && dist < AV.RADIUS_KM) ? '#ff3838'
+                  : isOgn                            ? '#0891b2'
+                  : isLow                            ? '#ffb300'
+                  : dist < 5                         ? '#22d3ee'
+                                                     : '#a78bfa';
+        const sz = a.rid ? 28 : a.alt_baro==='ground' ? 17 : 24;
+        const rot = a.track || 0;
+        const cat = (a.category || '').toUpperCase();
+        const kind = _kindFromCat(cat);
+        const icon = L.divIcon({
+          html: _acSvg(rot, clr, kind, sz),
+          className: a.rid ? 'demo-drone' : 'real-adsb', iconSize: [sz, sz], iconAnchor: [sz/2, sz/2]
+        });
+        const m = L.marker([a.lat, a.lon], { icon, zIndexOffset:a.rid?1000:0, title:a.rid?'TEST '+a.key.slice(-1):'ADS-B' }).addTo(AV.acLayer);
+        const cs = escapeHtml(a.flight ? a.flight.trim() : (a.hex || '?'));
+        const altM = altAglM(a);                          // Höhe über Grund (AGL) in m, ≥ 0
+        const altShown = (altM == null) ? '?' : altM;
+        const baroShown = (a.alt_baro != null) ? a.alt_baro : '?';
+        const spdMs = (a.gs != null) ? (a.gs * 0.5144).toFixed(1) : '?';
+        const kindLbl = (kind !== 'plane') ? _t('ac_' + kind) : '';
+        const srcTag = (a.source === 'ogn') ? ' · <span class="ac-src">OGN</span>'
+                     : (a.dual_source)      ? ' · <span class="ac-src">ADS-B+OGN</span>'
+                                            : '';
+        const info = '<b>' + cs + '</b>' + (kindLbl ? ' · <span class="ac-kind">' + kindLbl + '</span>' : '')
+                   + '<br>' + dist.toFixed(1) + ' km · ' + altShown + ' m AGL (' + baroShown + ' ft MSL) · ' + spdMs + ' m/s'
+                   + srcTag;
+        m.bindPopup(AV.station ? AV.station.popup(a, dist) : info);
+        // Popup-Persistenz über Poll-Zyklen hinweg: bei jedem Poll werden Marker neu aufgebaut,
+        // ohne diese Logik schließt sich das Popup nach POLL_MS (5 s). Hex merken und neu öffnen.
+        // Während `AV._cleaningUp` (siehe oben) ignoriert popupclose das Reset, sonst würde der
+        // synchrone Cleanup-Close den gemerkten Hex zerstören, bevor das Reopen ansetzt.
+        m.on('popupopen',  () => { AV.openPopupHex = hex; });
+        m.on('popupclose', () => {
+          if (AV._cleaningUp) return;
+          if (AV.openPopupHex === hex) AV.openPopupHex = null;
+        });
+        if (AV.openPopupHex === hex) m.openPopup();
+        // Permanente Tooltips: Tiefflieger immer; alle übrigen nur bei aktiviertem Labels-Toggle
+        const ttHtml = '<span class="av-cs">' + cs + '</span> · '
+                     + (kindLbl ? '<span class="av-u">' + kindLbl + '</span> · ' : '')
+                     + altShown + '<span class="av-u"> m AGL</span> · '
+                     + spdMs + '<span class="av-u"> m/s</span>';
+        if (a.rid) {
+          m.bindTooltip('TEST '+a.key.slice(-1),{permanent:true, direction:'bottom',offset:[0,8],className:AV.alarmOn&&a.key==='rid:demo0001'?'sim-label sim-near':'sim-label'});
+        } else if (isLow) {
+          m.bindTooltip(ttHtml,
+            { permanent: true, direction: 'right', className: 'av-tt-low', offset: [12, 0] });
+        } else if (AV.allLabels) {
+          m.bindTooltip(cs + ' · ' + (a.alt_baro==='ground'?'GND':Number.isFinite(a.alt_baro)?a.alt_baro+' ft':'–'),
+            { permanent: true, direction: 'auto', className: 'av-tt-norm', offset: [12, 0] });
+        }
+        if (!AV.trails[hex]) AV.trails[hex] = [];
+        if (!a.stale && (!a.observedAtMs || AV.trails[hex].at(-1)?.ts !== a.observedAtMs))
+          AV.trails[hex].push({ lat: a.lat, lon: a.lon, ts: a.observedAtMs || now });
+        AV.trails[hex] = AV.trails[hex].filter(p => p.ts > cutoff);
+        const pts = AV.trails[hex];
+        if (pts.length >= 2) {
+          // Eine einzige Polyline pro Trail statt einer pro Segment: reduziert die pro Poll
+          // erzeugten/verworfenen Leaflet-Objekte um bis zu Faktor ~29 (GC-Churn auf Mobilgeräten).
+          L.polyline(pts.map(p => [p.lat, p.lon]), {
+            color: clr, weight: isLow ? 3 : 2.2, opacity: 0.6, lineCap: 'round', lineJoin: 'round'
+          }).addTo(AV.trailLayer);
+        }
+      });
+      for (const hex of Object.keys(AV.trails)) {
+        if (!seen[hex]) {
+          AV.trails[hex] = AV.trails[hex].filter(p => p.ts > cutoff);
+          const pts = AV.trails[hex];
+          if (pts.length >= 2) {
+            L.polyline(pts.map(p => [p.lat, p.lon]), {
+              color: '#a78bfa', weight: 2, opacity: 0.4, lineCap: 'round', lineJoin: 'round'
+            }).addTo(AV.trailLayer);
+          }
+          if (!pts.length) delete AV.trails[hex];
+        }
+      }
+    }
+
+    function avCheckProx(planes) {
+      if (AV.station) return;
+      if (AV.station) planes = AV.station.eligible(planes);
+      // Tiefflieger = Höhe über Grund (AGL) unter Schwellwert; Bodenverkehr/unbekannte
+      // Höhe (altAglFt === null) sind ausgeschlossen.
+      const low = planes.filter(a => { const g = altAglFt(a); return Number.isFinite(a.lat) && Number.isFinite(a.lon) && g != null && g < AV.ALT_LIMIT_FT; });
+      avUpdateLowAlt(low);
+      const near = low.filter(a => avDist(AV.lat, AV.lon, a.lat, a.lon) < AV.RADIUS_KM);
+      if (near.length) {
+        if (AV.station) AV.station.lastNear = performance.now();
+        AV.alarmMissCount = 0;                 // Hysterese-Zähler zurücksetzen
+        // Für Banner/Beep das NÄCHSTGELEGENE Target wählen, nicht das erste im Array.
+        let a = near[0], d = avDist(AV.lat, AV.lon, a.lat, a.lon);
+        for (const p of near) {
+          const pd = avDist(AV.lat, AV.lon, p.lat, p.lon);
+          if (pd < d) { a = p; d = pd; }
+        }
+        const cs = a.flight ? a.flight.trim() : (a.hex || '?');
+        AV.alarmCount = near.length;
+        $('av-stat').className = 'av-stat alarm';
+        $('av-stat').textContent = _t('statAlarm')(near.length);
+        $('av-banner').className = 'av-banner show';
+        $('app-view').classList.add('av-alarming');
+        const altM = altAglM(a);
+        $('av-banner').textContent = '⚠ ' + cs + ' — ' + d.toFixed(2) + ' km · ' + (altM == null ? '?' : altM) + ' m AGL';
+        if (!AV.alarmOn) {
+          AV.alarmOn = true;
+          avBeep();
+          if (navigator.vibrate) navigator.vibrate([200, 100, 200, 100, 400]);
+          AV.beepInterval = setInterval(() => {
+            avBeep();
+            if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+          }, 5000);
+        }
+      } else {
+        // Hysterese: Ein aktiver Alarm endet mit dem ALARM_HOLD-ten aufeinanderfolgenden leeren Zyklus
+        // (ALARM_HOLD = 2 → der erste leere Zyklus wird gehalten, der zweite beendet; ≈ 10 s bei 5 s Takt).
+        // Das überbrückt Feed-Lücken (kurze Upstream-Aussetzer)
+        // und Grenzflattern an der Radius-/Höhengrenze, die sonst Beep-Ketten im Poll-Takt
+        // erzeugen würden. Während des Haltens bleiben Banner/Beep/visueller Kanal aktiv.
+        if (AV.alarmOn && (AV.station ? AV.station.hold() : AV.alarmMissCount + 1 < AV.ALARM_HOLD)) {
+          AV.alarmMissCount++;
+          return;
+        }
+        if (AV.alarmOn && AV.beepInterval) { clearInterval(AV.beepInterval); AV.beepInterval = null; }
+        AV.alarmOn = false;
+        AV.alarmMissCount = 0;
+        AV.alarmCount = 0;
+        $('av-banner').className = 'av-banner';
+        $('app-view').classList.remove('av-alarming');
+        avRenderStatus();   // Chip: Beobachte oder Quellen-Warnung (kommt nach Alarmende zurück)
+      }
+    }
+
+    function avUpdateLowAlt(lowPlanes) {
+      const el = $('av-lowalt');
+      if (!lowPlanes.length) { el.className = 'av-lowalt'; el.innerHTML = ''; return; }
+      el.className = 'av-lowalt show';
+      const rows = lowPlanes.map(a => {
+        const cs = escapeHtml(a.flight ? a.flight.trim() : (a.hex || '?'));
+        const altM = altAglM(a);
+        const dist = avDist(AV.lat, AV.lon, a.lat, a.lon);
+        const spd = (a.gs != null) ? (a.gs * 0.5144).toFixed(1) : '?';
+        return '<div class="av-lowalt-row"><span>✈ ' + cs + '</span><span>' + altM + ' m</span><span>' + dist.toFixed(1) + ' km</span><span>' + spd + ' m/s</span></div>';
+      }).join('');
+      el.innerHTML = '<div class="av-lowalt-hdr">' + _t('lowAltHdr') + '</div>' + rows;
+    }
+
+    /* [J-RADIUS] Detektionsradius umschalten und Reaktionszeit-Overlay einblenden */
+    function setDetectionRadius(idx) {
+      const opts = AV.RADIUS_OPTS;
+      AV.radiusIdx = ((idx % opts.length) + opts.length) % opts.length;
+      AV.RADIUS_KM = opts[AV.radiusIdx];
+      if (AV.radiusCirc) {
+        AV.radiusCirc.setRadius(AV.RADIUS_KM * 1000);
+        fitDetectionRadius();
+      }
+      showRadiusInfo();
+      // Proximity-Logik sofort mit neuem Radius nachziehen — aus dem Cache re-rendern,
+      // damit der In-Flight-Guard die sofortige Aktualisierung nicht verschluckt.
+      if (AV.lastPlanes) { avUpdateMarkers(AV.lastPlanes); avCheckProx(AV.lastPlanes); }
+      else avPoll();
+    }
+
+    function fitDetectionRadius(animate = true) {
+      if (!AV.map || !AV.radiusCirc) return;
+      const padding = window.innerWidth <= 600 ? [28, 28] : [52, 52];
+      AV.map.fitBounds(AV.radiusCirc.getBounds(), {
+        padding,
+        animate,
+        duration: animate ? 0.55 : 0,
+      });
+    }
+
+    function positionRadiusHint() {
+      const hint = $('av-radius-hint');
+      const button = $('av-radius');
+      if (!hint || !button) return;
+      const rect = button.getBoundingClientRect();
+      hint.style.top = `${rect.top + rect.height / 2}px`;
+      hint.style.right = `${window.innerWidth - rect.left + 10}px`;
+    }
+
+    function showRadiusInfo(showHint = false) {
+      const el = $('av-radius-info');
+      if (!el) return;
+      const hint = $('av-radius-hint');
+      const km = AV.RADIUS_KM;
+      const m = km * 1000;
+      // Reine Sekunden-Anzeige; Zahl und Einheit per Non-breaking Space ( )
+      // an einer Stelle gebunden, damit kein Zeilenumbruch sie trennt.
+      const fmt = (v) => Math.round(m / v) + ' s';
+      const t30 = fmt(30);   // 30 m/s ≈ 108 km/h (langsamer Tiefflieger)
+      const t60 = fmt(60);   // 60 m/s ≈ 216 km/h (typischer Tiefflieger)
+      el.innerHTML =
+        '<div class="ri-hdr">⊙ ' + _t('riHdr') + ': ' + km + ' km</div>'
+        + '<div class="ri-row"><span>' + _t('riReact') + ' ' + _t('riAt') + ' 30 m/s (≈108 km/h)</span><span>' + t30 + '</span></div>'
+        + '<div class="ri-row"><span>' + _t('riReact') + ' ' + _t('riAt') + ' 60 m/s (≈216 km/h)</span><span>' + t60 + '</span></div>';
+      el.classList.add('show');
+      if (hint) {
+        hint.classList.toggle('show', showHint);
+        if (showHint) positionRadiusHint();
+      }
+      if (AV.radiusInfoTimer) clearTimeout(AV.radiusInfoTimer);
+      AV.radiusInfoTimer = setTimeout(() => {
+        el.classList.remove('show');
+        if (hint) hint.classList.remove('show');
+      }, 7000);
+    }
+
+    function maybeShowRadiusIntro() {
+      // Einmal pro App-Start zeigen. Ein dauerhafter localStorage-Merker hatte
+      // die wichtige Range-/Reaktionszeit-Erklärung nach dem ersten Besuch für
+      // immer unterdrückt – auch nach Updates und bei späteren Einsätzen.
+      if (AV.radiusIntroShown) return;
+      AV.radiusIntroShown = true;
+      setTimeout(() => showRadiusInfo(true), 350);
+    }
+
+    window.addEventListener('resize', () => {
+      if ($('av-radius-hint')?.classList.contains('show')) positionRadiusHint();
+    });
+
+    /* [J-AUDIO] Web-Audio-Beep */
+    let _avAudioCtx = null;
+    function _avCtx() {
+      if (!_avAudioCtx) _avAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (_avAudioCtx.state === 'suspended') _avAudioCtx.resume();
+      return _avAudioCtx;
+    }
+    /* Audio-Freigabe: iOS/Safari startet einen außerhalb einer User-Geste erzeugten
+       AudioContext im Zustand 'suspended' und ignoriert resume() ohne Geste — der
+       timer-getriebene Alarm-Beep bliebe damit die gesamte Session stumm. unlockAudio()
+       MUSS aus einem Tap/Klick heraus laufen und stößt einen stummen Kick-Oszillator an,
+       der den Context zuverlässig in den Zustand 'running' bringt. */
+    function unlockAudio() {
+      try {
+        const ctx = _avCtx();
+        const o = ctx.createOscillator(), g = ctx.createGain();
+        g.gain.value = 0;                       // absolut stumm
+        o.connect(g); g.connect(ctx.destination);
+        o.start(); o.stop(ctx.currentTime + 0.02);
+      } catch (e) { }
+    }
+    function avBeep() {
+      try {
+        const ctx = _avCtx();
+        [[880, 0], [1100, 0.35], [880, 0.7]].forEach(([freq, t]) => {
+          const o = ctx.createOscillator(), g = ctx.createGain();
+          o.connect(g); g.connect(ctx.destination);
+          o.frequency.value = freq;
+          g.gain.setValueAtTime(0.25, ctx.currentTime + t);
+          g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + t + 0.28);
+          o.start(ctx.currentTime + t);
+          o.stop(ctx.currentTime + t + 0.3);
+          AV.playing ??= new Set();
+          AV.playing.add(o);
+          o.onended=()=>AV.playing.delete(o);
+        });
+      } catch (e) { }
+    }
+
+    /* Screen Wake Lock: hält das Display an, damit das OS die Poll-Timer nicht
+       suspendiert und der Alarm auch bei abgedunkeltem Bildschirm weiterläuft.
+       Das Lock wird vom System bei Tab-Wechsel/Abdunkeln freigegeben und muss bei
+       Rückkehr (visibilitychange) neu angefordert werden. */
+    async function requestWakeLock() {
+      try {
+        if ('wakeLock' in navigator && document.visibilityState === 'visible') {
+          AV.wakeLock = await navigator.wakeLock.request('screen');
+        }
+      } catch (e) { /* z. B. nicht aktiv/sichtbar oder nicht unterstützt → ignorieren */ }
+    }
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && AV.lat != null) {
+        requestWakeLock();
+        AV.station.begin(); avPollNow(false);   // veraltete Marker/Status nach Rückkehr aus dem Hintergrund sofort erneuern
+      }
+    });
+
+    /* [J-START] Initial-Flow: GPS oder Standardposition */
+    const DEFAULT_LAT = 48.137, DEFAULT_LON = 11.575; // München-Zentrum
+
+    function startApp(lat, lon, gpsCoords = null) {
+      AV.lat = lat; AV.lon = lon;
+      AV.groundElevM = null;
+      AV.gpsAltitudeM = Number.isFinite(gpsCoords?.altitude) ? gpsCoords.altitude : null;
+      AV.gpsAltitudeAccuracyM = Number.isFinite(gpsCoords?.altitudeAccuracy) ? gpsCoords.altitudeAccuracy : null;
+      $('av-loc').textContent = lat.toFixed(5) + ', ' + lon.toFixed(5);
+      $('splash').classList.add('hidden');
+      if (!AV.map) avInitMap();
+      else { AV.map.setView([AV.lat, AV.lon], 13); setTimeout(() => AV.map.invalidateSize(), 80); }
+      setTimeout(() => fitDetectionRadius(false), 120);
+      maybeShowRadiusIntro();
+      AV.health = null;
+      avRenderStatus();
+      avStartPoll();
+      updateZonesOverlay();
+      updateWeatherOverlay();
+      requestWakeLock();
+      if (!AV.weatherInterval) AV.weatherInterval = setInterval(updateWeatherOverlay, AV.WEATHER_POLL_MS);
+    }
+
+    function requestGps() {
+      $('splash-status').textContent = _t('splashWaiting');
+      if (!navigator.geolocation) {
+        $('splash-status').textContent = _t('splashDenied');
+        startApp(DEFAULT_LAT, DEFAULT_LON);
+        return;
+      }
+      navigator.geolocation.getCurrentPosition(
+        pos => startApp(pos.coords.latitude, pos.coords.longitude, pos.coords),
+        () => {
+          $('splash-status').textContent = _t('splashDenied');
+          setTimeout(() => startApp(DEFAULT_LAT, DEFAULT_LON), 600);
+        },
+        { enableHighAccuracy: true, timeout: 10000 }
+      );
+    }
+
+    /* Auto-Start: Splash überspringen und direkt den Standort verwenden.
+       Persistenz in localStorage, spiegelbar über Splash-Checkbox und Kartenleisten-Toggle. */
+    function applyAutoStartUi() {
+      const b = $('av-autostart'); if (b) b.classList.toggle('on', AV.autoStart);
+      const c = $('splash-auto'); if (c) c.checked = AV.autoStart;
+    }
+    function setAutoStart(on) {
+      AV.autoStart = on;
+      localStorage.setItem('skyalarm-autostart', on ? '1' : '0');
+      applyAutoStartUi();
+    }
+    async function maybeAutoStart() {
+      if (!AV.autoStart) return;
+      // Automatischer Start nur bei bereits erteilter GPS-Freigabe — sonst Splash
+      // regulär anzeigen, um Sackgassen bei verweigerter/noch nicht erteilter
+      // Freigabe (insb. iOS/Safari ohne User-Geste) zu vermeiden.
+      try {
+        if (navigator.permissions && navigator.permissions.query) {
+          const st = await navigator.permissions.query({ name: 'geolocation' });
+          if (st.state === 'granted') requestGps();
+        }
+      } catch (e) { /* Permissions-API nicht verfügbar → Splash bleibt sichtbar */ }
+    }
+
+    /* [J-EVENTS] Event-Listener */
+    document.addEventListener('DOMContentLoaded', () => {
+      applyLang();
+      // Vor dem Kartenaufbau wiederherstellen, damit Interface, Modal und
+      // Basiskarte bereits beim ersten sichtbaren Frame dasselbe Theme nutzen.
+      restoreInterfaceTheme();
+
+      // Audio- und Wake-Lock-Freigabe bei der ersten Nutzergeste (iOS/Safari verlangt
+      // eine Geste, damit der Alarm-Beep hörbar ist). Einmalig, danach selbst entfernt.
+      const _avGesture = () => {
+        unlockAudio();
+        if (AV.lat != null) requestWakeLock();
+        window.removeEventListener('pointerdown', _avGesture);
+        window.removeEventListener('touchend', _avGesture);
+        window.removeEventListener('click', _avGesture);
+      };
+      window.addEventListener('pointerdown', _avGesture);
+      window.addEventListener('touchend', _avGesture);
+      window.addEventListener('click', _avGesture);
+
+      $('btn-lang').addEventListener('click', () => {
+        LANG = LANG === 'de' ? 'en' : 'de';
+        localStorage.setItem('skyalarm-lang', LANG);
+        applyLang();
+      });
+
+      $('splash-gps').addEventListener('click', requestGps);
+      $('splash-default').addEventListener('click', () => startApp(DEFAULT_LAT, DEFAULT_LON));
+
+      AV.autoStart = localStorage.getItem('skyalarm-autostart') === '1';
+      applyAutoStartUi();
+      $('splash-auto').addEventListener('change', e => setAutoStart(e.target.checked));
+      $('av-autostart').addEventListener('click', () => setAutoStart(!AV.autoStart));
+      startApp(...home);
+
+      $('zones-overlay-hdr').addEventListener('click', () => {
+        $('zones-overlay-body').classList.toggle('open');
+        $('zones-overlay-chev').classList.toggle('open');
+      });
+
+      $('av-zones').addEventListener('click', () => {
+        if (!AV.map || !AV.dipulL) return;
+        AV.zonesOn = !AV.zonesOn;
+        AV.zonesOn ? AV.map.addLayer(AV.dipulL) : AV.map.removeLayer(AV.dipulL);
+        $('av-zones').classList.toggle('on', AV.zonesOn);
+      });
+
+      $('av-radar').addEventListener('click', () => {
+        if (!AV.map || !AV.radarL) return;
+        AV.radarOn = !AV.radarOn;
+        if (AV.radarOn) {
+          AV.map.addLayer(AV.radarL);
+          // Radar unter die Zonen/Marker, aber über die Basiskarte legen.
+          AV.radarL.bringToBack();
+          if (AV.tileL) AV.tileL.bringToBack();
+        } else {
+          AV.map.removeLayer(AV.radarL);
+        }
+        $('av-radar').classList.toggle('on', AV.radarOn);
+      });
+
+      $('av-labels').addEventListener('click', () => {
+        AV.allLabels = !AV.allLabels;
+        $('av-labels').classList.toggle('on', AV.allLabels);
+        // Labels sofort sichtbar machen — aus dem Cache re-rendern (In-Flight-Guard-sicher)
+        if (AV.lastPlanes) avUpdateMarkers(AV.lastPlanes);
+        else avPoll();
+      });
+
+      $('av-radius').addEventListener('click', () => {
+        setDetectionRadius(AV.radiusIdx + 1);
+        // Aktive Stufe ≠ Standard (Index 0) wird visuell markiert
+        $('av-radius').classList.toggle('on', AV.radiusIdx !== 0);
+      });
+
+      $('av-style').addEventListener('click', () => {
+        if (!AV.map || !AV.tileL) return;
+        setMapStyle(AV.styleIdx + 1);
+      });
+
+      $('av-theme').addEventListener('click', () => {
+        setInterfaceTheme(!AV.lightMode);
+      });
+
+      $('av-info').addEventListener('click', () => $('info-modal').classList.remove('hidden'));
+      $('info-close').addEventListener('click', () => $('info-modal').classList.add('hidden'));
+      $('info-modal').addEventListener('click', e => {
+        if (e.target.id === 'info-modal') $('info-modal').classList.add('hidden');
+      });
+    });
+
+    /* [J-PWA] Install-Banner und Service Worker */
+    let deferredPrompt = null;
+    window.addEventListener('beforeinstallprompt', e => {
+      e.preventDefault();
+      deferredPrompt = e;
+      const dismissed = localStorage.getItem('skyalarm-pwa-dismissed');
+      if (dismissed && Date.now() - parseInt(dismissed) < 30 * 86400000) return;
+      $('pwa-banner').classList.add('show');
+    });
+    document.addEventListener('DOMContentLoaded', () => {
+      $('pwa-install')?.addEventListener('click', () => {
+        if (!deferredPrompt) return;
+        deferredPrompt.prompt();
+        deferredPrompt.userChoice.then(() => {
+          deferredPrompt = null;
+          $('pwa-banner').classList.remove('show');
+        });
+      });
+      $('pwa-dismiss')?.addEventListener('click', () => {
+        $('pwa-banner').classList.remove('show');
+        localStorage.setItem('skyalarm-pwa-dismissed', Date.now().toString());
+      });
+    });
+    window.addEventListener('appinstalled', () => {
+      $('pwa-banner')?.classList.remove('show');
+      deferredPrompt = null;
+    });
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    }
+  </script>
+<script src="/receiver.js"></script><script src="/demo.js"></script><script src="/skyalarm-bridge.js"></script></body>
+</html>
